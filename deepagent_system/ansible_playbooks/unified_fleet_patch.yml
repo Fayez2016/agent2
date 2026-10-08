@@ -1,0 +1,126 @@
+---
+# ==============================================================================
+# Playbook: unified_fleet_patch.yml
+# Purpose: High-Scale Enterprise DNF/YUM Security & System Package Updates
+#          with Rolling Batches, Conditional Reboots, and Per-Host Statistics.
+# Target Scale: 500 to 1,500+ RHEL Nodes
+# ==============================================================================
+- name: Enterprise Fleet Unified Patching & Managed Reboot
+  hosts: "{{ target_group | default('all') }}"
+  serial: "{{ rolling_limit | default(200) }}"
+  gather_facts: true
+  vars:
+    reboot_if_needed: "{{ reboot_if_needed | default(true) }}"
+    post_reboot_timeout: "{{ post_reboot_timeout | default(600) }}"
+
+  tasks:
+    - name: Enterprise Patching & Evaluation Block
+      block:
+        # 1. Capture Pre-Patch Kernel
+        - name: Capture Pre-Patch Running Kernel
+          ansible.builtin.command: uname -r
+          register: pre_kernel
+          changed_when: false
+
+        # 2. Capture Pre-Patch Installed Kernel Package
+        - name: Capture Pre-Patch Installed Kernel Package
+          ansible.builtin.shell: "rpm -q --last kernel | head -n 1 | awk '{print $1}'"
+          register: pre_kernel_pkg
+          changed_when: false
+          failed_when: false
+
+        # 3. Apply Package Updates via DNF
+        - name: Apply Package Updates via DNF
+          ansible.builtin.dnf:
+            name: "*"
+            state: latest
+            update_cache: true
+            security: false
+          register: dnf_result
+
+        # 4. Check Post-Patch Latest Installed Kernel Package
+        - name: Check Post-Patch Installed Kernel Package
+          ansible.builtin.shell: "rpm -q --last kernel | head -n 1 | awk '{print $1}'"
+          register: post_kernel_pkg
+          changed_when: false
+          failed_when: false
+
+        # 5. Check System Reboot Requirement via needs-restarting (RHEL 7/8/9)
+        - name: Check System Reboot Requirement via needs-restarting
+          ansible.builtin.command: needs-restarting -r
+          register: needs_restarting_cmd
+          changed_when: false
+          failed_when: false
+
+        # 6. Evaluate Kernel Update and Reboot Status
+        - name: Determine Kernel Update and Reboot Status
+          vars:
+            kernel_was_updated: "{{ (post_kernel_pkg.stdout | default('')) != (pre_kernel_pkg.stdout | default('')) or (pre_kernel.stdout not in (post_kernel_pkg.stdout | default(''))) }}"
+            reboot_needed: "{{ kernel_was_updated | bool or (needs_restarting_cmd.rc | default(0) == 1) }}"
+          ansible.builtin.set_fact:
+            is_kernel_updated: "{{ kernel_was_updated }}"
+            is_reboot_required: "{{ reboot_needed }}"
+            packages_changed_count: "{{ dnf_result.results | default([]) | length if (dnf_result.results is defined) else (1 if dnf_result.changed else 0) }}"
+
+        # 7. Conditional Reboot (Only if reboot_needed AND reboot_if_needed is True)
+        - name: Managed System Reboot When Required
+          when:
+            - is_reboot_required | bool
+            - reboot_if_needed | bool
+          ansible.builtin.reboot:
+            msg: "Automated Enterprise Patching Reboot initiated by DeepAgent"
+            reboot_timeout: "{{ post_reboot_timeout }}"
+            pre_reboot_delay: 2
+            post_reboot_delay: 5
+            test_command: whoami
+          register: reboot_result
+
+        # 8. Post-Reboot Verification: Confirm SSH Online
+        - name: Verify Post-Reboot Connectivity on SSH Port 22
+          ansible.builtin.wait_for:
+            host: "{{ inventory_hostname }}"
+            port: 22
+            state: started
+            delay: 3
+            timeout: 60
+          delegate_to: localhost
+          when:
+            - is_reboot_required | bool
+            - reboot_if_needed | bool
+
+        # 9. Register Per-Host Statistics for AAP Job Host Summaries
+        - name: Export Host Patching Summary Statistics
+          ansible.builtin.set_stats:
+            per_host: true
+            data:
+              patch_status: "SUCCESS"
+              kernel_updated: "{{ is_kernel_updated | bool }}"
+              reboot_performed: "{{ (is_reboot_required | bool and reboot_if_needed | bool) }}"
+              reboot_needed: "{{ is_reboot_required | bool }}"
+              packages_updated: "{{ packages_changed_count }}"
+              active_kernel: "{{ post_kernel_pkg.stdout | default(pre_kernel.stdout) }}"
+
+      rescue:
+        # Capture Diagnostic Log Extract upon Failure
+        - name: Capture DNF Failure Log Extract
+          ansible.builtin.command: tail -n 25 /var/log/dnf.log
+          register: dnf_log_extract
+          ignore_errors: true
+          changed_when: false
+
+        - name: Export Host Failure Statistics
+          ansible.builtin.set_stats:
+            per_host: true
+            data:
+              patch_status: "FAILED"
+              error_stage: "DNF_TRANSACTION"
+              error_summary: "{{ dnf_result.msg | default('Package transaction failed') }}"
+
+        - name: Fail Host with Structured Diagnostic Message
+          ansible.builtin.fail:
+            msg:
+              STATUS: "FAILED"
+              host: "{{ inventory_hostname }}"
+              stage: "DNF_TRANSACTION"
+              error: "{{ dnf_result.msg | default('Package transaction failed') }}"
+              log_tail: "{{ dnf_log_extract.stdout | default('Unable to read dnf.log') }}"
