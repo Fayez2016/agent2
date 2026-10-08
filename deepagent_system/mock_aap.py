@@ -472,7 +472,7 @@ def get_job_stdout(job_id):
         lines.append("TASK [Gather Server Facts, OOBM IP & Hypervisor Metadata] **********************")
         for t in targets:
             is_vm = not ("bm" in t.lower() or "bare" in t.lower() or "phys" in t.lower())
-            oobm_ip = f"10.20.30.{random.randint(10, 250)}"
+            oobm_ip = f"198.51.100.{random.randint(10, 250)}"
             vm_name = t if is_vm else "N/A"
             lines.append(f"ok: [{t}] => {{")
             lines.append(f"    \"host\": \"{t}\",")
