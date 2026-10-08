@@ -593,8 +593,26 @@ def ansible_evaluate_job_run(job_id: int) -> str:
     Returns a token-minimal operational dictionary (< 300 tokens) containing high-level tallies
     and compact error signatures ONLY for failed hosts.
     """
-    aap_host = os.getenv('AAP_HOST', '127.0.0.1:5000')
-    aap_token = os.getenv('AAP_TOKEN', 'mock-token')
+    aap_host = None
+    aap_token = None
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT key, value FROM system_settings WHERE key IN ('aap_host', 'aap_token');")
+        rows = dict(cur.fetchall())
+        aap_host = rows.get("aap_host")
+        aap_token = rows.get("aap_token")
+    except Exception as e:
+        logger.warning(f"Could not read AAP credentials from system_settings: {e}")
+    finally:
+        cur.close()
+        conn.close()
+
+    if not aap_host:
+        aap_host = os.getenv('AAP_HOST', '127.0.0.1:5000')
+    if not aap_token:
+        aap_token = os.getenv('AAP_TOKEN', 'mock-token')
+
     headers = {"Authorization": f"Bearer {aap_token}", "Content-Type": "application/json"}
     get_headers = {k: v for k, v in headers.items() if k != "Content-Type"}
 
