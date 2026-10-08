@@ -205,23 +205,51 @@ def get_job_host_summaries(job_id):
     extra_vars = job.get("extra_vars", {})
     raw_targets = extra_vars.get('hostlist') or extra_vars.get('hostname') or extra_vars.get('target_hosts') or extra_vars.get('limit') or ''
     targets = extract_host_tokens(raw_targets)
-    if not targets:
-        # Default simulated fleet if limit was a generic group
-        targets = [f"rhel-srv{i:02d}.internal" for i in range(1, 11)]
-
     results = []
-    for idx, t in enumerate(targets):
-        is_failed = ("err" in t.lower() or "fail" in t.lower() or "lock" in t.lower())
-        results.append({
-            "id": idx + 1,
-            "failed": is_failed,
-            "dark": False,
-            "ok": 3 if not is_failed else 1,
-            "changed": 2 if not is_failed else 0,
-            "summary_fields": {
-                "host": {"id": idx + 100, "name": t}
-            }
-        })
+    # If the limit was a group name or contained '2000' / 'group' / 'fleet'
+    if any(k in raw_targets.lower() for k in ['group', 'fleet', 'all', 'prod', 'tier']) and len(targets) <= 2:
+        count = 2000 if "2000" in raw_targets else 500
+        # Generate full simulated host fleet: 1,988 OK, 12 Failures
+        for idx in range(1, count + 1):
+            h_name = f"rhel-node{idx:04d}.enterprise.local"
+            # Simulate 12 realistic failure types across the fleet
+            is_failed = False
+            if idx in [12, 45, 110, 204, 512]: # 5 DNF locks
+                is_failed = True
+                h_name = f"rhel-lock-srv{idx:04d}.enterprise.local"
+            elif idx in [88, 319, 701]: # 3 Soft reboot hangs
+                is_failed = True
+                h_name = f"rhel-hang-srv{idx:04d}.enterprise.local"
+            elif idx in [142, 604]: # 2 Storage full
+                is_failed = True
+                h_name = f"rhel-storage-srv{idx:04d}.enterprise.local"
+            elif idx in [290, 888]: # 2 RPM conflicts
+                is_failed = True
+                h_name = f"rhel-conflict-srv{idx:04d}.enterprise.local"
+
+            results.append({
+                "id": idx,
+                "failed": is_failed,
+                "dark": False,
+                "ok": 4 if not is_failed else 1,
+                "changed": 2 if not is_failed else 0,
+                "summary_fields": {
+                    "host": {"id": idx + 1000, "name": h_name}
+                }
+            })
+    else:
+        for idx, t in enumerate(targets):
+            is_failed = ("err" in t.lower() or "fail" in t.lower() or "lock" in t.lower())
+            results.append({
+                "id": idx + 1,
+                "failed": is_failed,
+                "dark": False,
+                "ok": 3 if not is_failed else 1,
+                "changed": 2 if not is_failed else 0,
+                "summary_fields": {
+                    "host": {"id": idx + 100, "name": t}
+                }
+            })
 
     return jsonify({
         "count": len(results),
@@ -242,46 +270,73 @@ def get_job_events(job_id):
     targets = extract_host_tokens(raw_targets)
 
     results = []
-    for t in targets:
-        if "lock" in t.lower():
+    # If the limit was a group name or contained '2000' / 'group' / 'fleet'
+    if any(k in raw_targets.lower() for k in ['group', 'fleet', 'all', 'prod', 'tier']) and len(targets) <= 2:
+        failures = [
+            ("rhel-lock-srv0012.enterprise.local", "Stage 1: Apply OS Package Updates", "Failed to acquire DNF lock /var/run/yum.pid held by process PID 8122"),
+            ("rhel-lock-srv0045.enterprise.local", "Stage 1: Apply OS Package Updates", "Failed to acquire DNF lock /var/run/yum.pid held by process PID 9011"),
+            ("rhel-lock-srv0110.enterprise.local", "Stage 1: Apply OS Package Updates", "Failed to acquire DNF lock /var/run/yum.pid held by process PID 3241"),
+            ("rhel-lock-srv0204.enterprise.local", "Stage 1: Apply OS Package Updates", "Failed to acquire DNF lock /var/run/yum.pid held by process PID 4105"),
+            ("rhel-lock-srv0512.enterprise.local", "Stage 1: Apply OS Package Updates", "Failed to acquire DNF lock /var/run/yum.pid held by process PID 7720"),
+            ("rhel-hang-srv0088.enterprise.local", "Stage 4: Post-Reboot SSH Verification", "Timed out waiting for connection on port 22 after reboot"),
+            ("rhel-hang-srv0319.enterprise.local", "Stage 4: Post-Reboot SSH Verification", "Timed out waiting for connection on port 22 after reboot"),
+            ("rhel-hang-srv0701.enterprise.local", "Stage 4: Post-Reboot SSH Verification", "Timed out waiting for connection on port 22 after reboot"),
+            ("rhel-storage-srv0142.enterprise.local", "Stage 1: Apply OS Package Updates", "At least 1500MB more space needed on the /var filesystem"),
+            ("rhel-storage-srv0604.enterprise.local", "Stage 1: Apply OS Package Updates", "At least 2200MB more space needed on the /var filesystem"),
+            ("rhel-conflict-srv0290.enterprise.local", "Stage 1: Apply OS Package Updates", "Transaction test error: Conflicting package dependencies libssl3 vs libssl1"),
+            ("rhel-conflict-srv0888.enterprise.local", "Stage 1: Apply OS Package Updates", "Transaction test error: Conflicting package dependencies kernel-tools-libs"),
+        ]
+        for h, task, msg in failures:
             results.append({
                 "event": "runner_on_failed",
                 "failed": True,
                 "event_data": {
-                    "host": t,
-                    "task": "Stage 1: Apply OS Package Updates",
-                    "res": {
-                        "msg": "Failed to acquire DNF lock /var/run/yum.pid held by process PID 8122",
-                        "rc": 1
-                    }
+                    "host": h,
+                    "task": task,
+                    "res": {"msg": msg, "rc": 1}
                 }
             })
-        elif "reboot" in t.lower() or "hang" in t.lower():
-            results.append({
-                "event": "runner_on_failed",
-                "failed": True,
-                "event_data": {
-                    "host": t,
-                    "task": "Stage 4: Post-Reboot SSH Verification",
-                    "res": {
-                        "msg": "Timed out waiting for connection on port 22",
-                        "rc": 1
+    else:
+        for t in targets:
+            if "lock" in t.lower():
+                results.append({
+                    "event": "runner_on_failed",
+                    "failed": True,
+                    "event_data": {
+                        "host": t,
+                        "task": "Stage 1: Apply OS Package Updates",
+                        "res": {
+                            "msg": "Failed to acquire DNF lock /var/run/yum.pid held by process PID 8122",
+                            "rc": 1
+                        }
                     }
-                }
-            })
-        elif "err" in t.lower() or "fail" in t.lower():
-            results.append({
-                "event": "runner_on_failed",
-                "failed": True,
-                "event_data": {
-                    "host": t,
-                    "task": "Stage 1: Apply OS Package Updates",
-                    "res": {
-                        "msg": "Transaction test error: Conflicting package dependencies",
-                        "rc": 1
+                })
+            elif "reboot" in t.lower() or "hang" in t.lower():
+                results.append({
+                    "event": "runner_on_failed",
+                    "failed": True,
+                    "event_data": {
+                        "host": t,
+                        "task": "Stage 4: Post-Reboot SSH Verification",
+                        "res": {
+                            "msg": "Timed out waiting for connection on port 22",
+                            "rc": 1
+                        }
                     }
-                }
-            })
+                })
+            elif "err" in t.lower() or "fail" in t.lower():
+                results.append({
+                    "event": "runner_on_failed",
+                    "failed": True,
+                    "event_data": {
+                        "host": t,
+                        "task": "Stage 1: Apply OS Package Updates",
+                        "res": {
+                            "msg": "Transaction test error: Conflicting package dependencies",
+                            "rc": 1
+                        }
+                    }
+                })
 
     return jsonify({
         "count": len(results),

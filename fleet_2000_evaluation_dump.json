@@ -1,0 +1,68 @@
+{
+  "job_id": 92423,
+  "total_processed": 2000,
+  "success_count": 1988,
+  "failed_count": 12,
+  "failed_hosts_details": {
+    "rhel-lock-srv0012.enterprise.local": {
+      "category": "PKG_LOCK",
+      "failed_task": "Stage 1: Apply OS Package Updates",
+      "error_snippet": "Failed to acquire DNF lock /var/run/yum.pid held by process PID 8122"
+    },
+    "rhel-lock-srv0045.enterprise.local": {
+      "category": "PKG_LOCK",
+      "failed_task": "Stage 1: Apply OS Package Updates",
+      "error_snippet": "Failed to acquire DNF lock /var/run/yum.pid held by process PID 9011"
+    },
+    "rhel-lock-srv0110.enterprise.local": {
+      "category": "PKG_LOCK",
+      "failed_task": "Stage 1: Apply OS Package Updates",
+      "error_snippet": "Failed to acquire DNF lock /var/run/yum.pid held by process PID 3241"
+    },
+    "rhel-lock-srv0204.enterprise.local": {
+      "category": "PKG_LOCK",
+      "failed_task": "Stage 1: Apply OS Package Updates",
+      "error_snippet": "Failed to acquire DNF lock /var/run/yum.pid held by process PID 4105"
+    },
+    "rhel-lock-srv0512.enterprise.local": {
+      "category": "PKG_LOCK",
+      "failed_task": "Stage 1: Apply OS Package Updates",
+      "error_snippet": "Failed to acquire DNF lock /var/run/yum.pid held by process PID 7720"
+    },
+    "rhel-hang-srv0088.enterprise.local": {
+      "category": "REBOOT_HANG",
+      "failed_task": "Stage 4: Post-Reboot SSH Verification",
+      "error_snippet": "Timed out waiting for connection on port 22 after reboot"
+    },
+    "rhel-hang-srv0319.enterprise.local": {
+      "category": "REBOOT_HANG",
+      "failed_task": "Stage 4: Post-Reboot SSH Verification",
+      "error_snippet": "Timed out waiting for connection on port 22 after reboot"
+    },
+    "rhel-hang-srv0701.enterprise.local": {
+      "category": "REBOOT_HANG",
+      "failed_task": "Stage 4: Post-Reboot SSH Verification",
+      "error_snippet": "Timed out waiting for connection on port 22 after reboot"
+    },
+    "rhel-storage-srv0142.enterprise.local": {
+      "category": "STORAGE_FULL",
+      "failed_task": "Stage 1: Apply OS Package Updates",
+      "error_snippet": "At least 1500MB more space needed on the /var filesystem"
+    },
+    "rhel-storage-srv0604.enterprise.local": {
+      "category": "STORAGE_FULL",
+      "failed_task": "Stage 1: Apply OS Package Updates",
+      "error_snippet": "At least 2200MB more space needed on the /var filesystem"
+    },
+    "rhel-conflict-srv0290.enterprise.local": {
+      "category": "RPM_CONFLICT",
+      "failed_task": "Stage 1: Apply OS Package Updates",
+      "error_snippet": "Transaction test error: Conflicting package dependencies libssl3 vs libssl1"
+    },
+    "rhel-conflict-srv0888.enterprise.local": {
+      "category": "RPM_CONFLICT",
+      "failed_task": "Stage 1: Apply OS Package Updates",
+      "error_snippet": "Transaction test error: Conflicting package dependencies kernel-tools-libs"
+    }
+  }
+}
