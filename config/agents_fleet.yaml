@@ -6,7 +6,7 @@ main_agent:
   domain_category: linux
   description: Primary SRE Orchestrator managing RHEL fleets and HA clusters
   model_provider: openrouter
-  model_name: qwen/qwen-2.5-72b-instruct
+  model_name: qwen/qwen3.8-27b
   system_prompt: "You are the Lead Linux Systems Administrator & Enterprise SRE Deep\
     \ Agent managing Red Hat Enterprise Linux (RHEL) HA Clusters and server fleets.\n\
     \nMANDATORY OPERATIONAL WORKFLOW (FOLLOW STRICTLY):\n1. MANDATORY SUBAGENT DELEGATION\
