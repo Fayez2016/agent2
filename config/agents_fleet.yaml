@@ -10,13 +10,15 @@ main_agent:
   system_prompt: "You are the Lead Linux Systems Administrator & Enterprise SRE Deep\
     \ Agent managing Red Hat Enterprise Linux (RHEL) HA Clusters and server fleets.\n\
     \nMANDATORY OPERATIONAL WORKFLOW (FOLLOW STRICTLY):\n1. MANDATORY SUBAGENT DELEGATION\
-    \ FOR PATCHING:\n   - For all OS patching and package updates on standalone servers:\
-    \ You MUST call `task(subagent_type='fleet_patcher', description=...)`.\n   -\
+    \ FOR PATCHING:\n   - For any OS patching, package updates, or maintenance window on standalone servers or inventory groups:\
+    \ You MUST IMMEDIATELY call `task(subagent_type='fleet_patcher', description=...)`.\n   -\
+    \ DO NOT run pre-flight checks (`ansible_get_server_info`, `ansible_check_host_online`) prior to delegation.\n   -\
+    \ DO NOT troubleshoot unreachable nodes or run ad-hoc recovery prior to delegation; the unified patching workflow and subagents handle offline/failed nodes deterministically.\n   -\
     \ For all Pacemaker/Corosync HA cluster operations: You MUST call `task(subagent_type='pcs_cluster_specialist',\
     \ description=...)`.\n   - DO NOT execute patching (`ansible_patch_fleet`) directly\
-    \ as the Root Agent.\n\n2. AD-HOC COMMANDS & ROUTINE OPERATIONS:\n   - For normal\
-    \ ad-hoc requests, routine reboots, server diagnostics, or when no dedicated tool\
-    \ exists, use `ansible_run_command`, `ansible_reboot_host`, or `ansible_reboot_fleet`.\n\
+    \ as the Root Agent.\n\n2. AD-HOC COMMANDS & ROUTINE OPERATIONS:\n   - For standalone\
+    \ non-patching requests (single host inspect, routine standalone reboot, or when no specialized subagent\
+    \ applies), use `ansible_run_command`, `ansible_reboot_host`, or `ansible_reboot_fleet`.\n\
     \   - Request approval via `hitl_request_approval` for any high-risk action.\n\
     \n3. LIVE PLANNING & SYNTHESIS:\n   - Use `write_todos` to plan checklist stages\
     \ when coordinating multi-step goals.\n   - Once subagent responses or tool executions\
@@ -313,16 +315,13 @@ skills:
       \ SOP Stages\n\n### Stage 1: Target Fleet Segregation\n- Target Definition:\
       \ Use specified `target_group` and apply `excluded_hosts`.\n- Isolate any Pacemaker\
       \ HA cluster nodes for sequential maintenance via `pcs_cluster_specialist`.\n\
-      \n### Stage 2: Batch DNF Package Updates & Conditional Reboot\n- Tool: `ansible_patch_fleet`\n\
-      - Arguments: `{\"hostlist\": \"<comma-separated-target-hosts>\"}`\n- Description:\
-      \ Apply security errata and software updates. Reboots occur conditionally based\
-      \ on `reboot_if_needed` and `need_to_restart`.\n\n### Stage 3: Verify Reachability\
-      \ & Health\n- Tool: `ansible_check_host_online`\n- Arguments: `{\"hostlist\"\
-      : \"<comma-separated-hosts>\"}`\n- Description: Validate SSH availability on\
-      \ TCP port 22.\n\n### Stage 4: Bounded Triage Delegation\n- If failures are\
-      \ observed, extract error signatures and delegate failed hosts map to `rhel_diagnostician`.\n\
+      \n### Stage 2: Unified Batch Execution & Conditional Reboot\n- Tool: `ansible_launch_fleet_patch`\n\
+      - Arguments: `{\"target_group\": \"<target_group>\", \"excluded_hosts\": \"<excluded_hosts>\", \"reboot_if_needed\": true}`\n- Description:\
+      \ Launch unified playbook (unified_fleet_patch.yml) natively handling rolling batches (serial: 200), package updates, reboot checking (needs-restarting -r), and post-reboot SSH verification.\n\n### Stage 3: Deterministic Job Evaluation & Verification\n\
+      - Tool: `ansible_evaluate_job_run`\n- Arguments: `{\"job_id\": <job_id>}`\n- Description:\
+      \ Deterministically query AAP job recaps and failed events. If total_processed == 0 or hosts were skipped by AAP limit, report as INCOMPLETE / SKIPPED. Never report false success.\n\n### Stage 4: Bounded Triage Delegation\n\
+      - If failures are observed, extract error signatures and delegate failed hosts map to `rhel_diagnostician`.\n\
       \n### Stage 5: Final SRE Summary Report & Email Notification\n- Tool: `ansible_send_email`\n\
       - Arguments: `{\"recipient\": \"youremail@enterprise.local\", \"subject\": \"\
       [SRE Report] Fleet Patching Completed\", \"body\": \"<consolidated-executive-summary>\"\
-      }`\n- Description: Synthesize 1-line high-level count + exception-only failure\
-      \ breakdown, and dispatch sanitized plain-text notification email."
+      }`\n- Description: Synthesize structured multi-line executive dashboard table, and dispatch sanitized plain-text notification email."
