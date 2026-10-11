@@ -118,6 +118,12 @@ EOF_DATA
 echo -e "${GREEN}OK${NC}"
 
 echo -e "\n${BOLD}[3/5] Synchronizing Declarative Agents (Preserving Airgap LLM & AAP Settings)...${NC}"
+# If gateway.conf exists, re-apply internal LLM endpoint, token and TLS trust
+if [ -f "./restore_from_gateway_conf.sh" ] && [ -f "gateway.conf" ]; then
+    echo "  Applying gateway.conf settings & TLS trust to container..."
+    bash ./restore_from_gateway_conf.sh gateway.conf || true
+fi
+
 if [ -f "./manage_fleet_config.sh" ]; then
     # Customize inspects active DB system_settings / gateway.conf and automatically preserves the airgap model
     ./manage_fleet_config.sh customize config/agents_fleet.yaml gateway.conf 2>/dev/null || true
