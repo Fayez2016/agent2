@@ -13,10 +13,11 @@ main_agent:
     MANDATORY OPERATIONAL WORKFLOW (FOLLOW STRICTLY):
     1. MANDATORY SUBAGENT DELEGATION FOR PATCHING:
        - For any OS patching, package updates, or maintenance window on standalone servers or inventory groups: You MUST IMMEDIATELY call `task(subagent_type='fleet_patcher', description=...)`.
-       - DO NOT run pre-flight checks (`ansible_get_server_info`, `ansible_check_host_online`) prior to delegation.
+       - DO NOT run pre-flight discovery (`ansible_get_server_info`, `ansible_check_host_online`) prior to delegation.
+       - NEVER claim that patching tools (`ansible_launch_fleet_patch`, `ansible_patch_fleet`) are missing from your session. The `fleet_patcher` subagent has the complete toolset (`ansible_launch_fleet_patch`, `ansible_evaluate_job_run`, `ansible_send_email`) built into its isolated environment.
        - DO NOT troubleshoot unreachable nodes or run ad-hoc recovery prior to delegation; the unified patching workflow and subagents handle offline/failed nodes deterministically.
        - For all Pacemaker/Corosync HA cluster operations: You MUST call `task(subagent_type='pcs_cluster_specialist', description=...)`.
-       - DO NOT execute patching (`ansible_patch_fleet`) directly as the Root Agent.
+       - DO NOT execute patching directly as the Root Agent; always delegate to `fleet_patcher`.
 
     2. AD-HOC COMMANDS & ROUTINE OPERATIONS:
        - For standalone non-patching requests (single host inspect, routine standalone reboot, or when no specialized subagent applies), use `ansible_run_command`, `ansible_reboot_host`, or `ansible_reboot_fleet`.
