@@ -72,11 +72,29 @@ def run_e2e_test():
 
     # 3. Query AAP backend directly for executed Unified Patch & Email jobs
     def query_aap_jobs():
-        cmd = "podman exec -i deepagent-service python3 -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:5000/api/controller/v2/jobs/?page_size=10').read().decode())\""
+        cmd = """podman exec -i deepagent-aap-server python3 -c "
+import urllib.request, re, json
+log = open('aap_server.log').read()
+ids = re.findall(r'/jobs/(\\\\d+)/', log)
+unique_ids = []
+seen = set()
+for i in reversed(ids):
+    if i not in seen:
+        seen.add(i)
+        unique_ids.append(i)
+results = []
+for jid in unique_ids:
+    try:
+        data = json.loads(urllib.request.urlopen(f'http://127.0.0.1:5000/api/controller/v2/jobs/{jid}/').read().decode())
+        results.append(data)
+    except Exception:
+        pass
+print(json.dumps(results))
+" """
         try:
             import subprocess
             out = subprocess.check_output(cmd, shell=True, text=True)
-            return json.loads(out).get("results", [])
+            return json.loads(out)
         except Exception as e:
             print(f"Warning querying AAP jobs: {e}")
             return []
