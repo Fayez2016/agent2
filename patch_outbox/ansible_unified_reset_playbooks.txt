@@ -1,0 +1,144 @@
+================================================================================
+ANSIBLE PLAYBOOK: UNIFIED OUT-OF-BAND HOST POWER RESET
+================================================================================
+
+OVERVIEW:
+---------
+This unified playbook replaces vendor-specific tools (VMware VM reset vs IPMI /
+BMC console reset) with a single polymorphic automation workflow in AAP.
+
+It accepts a target hostname or comma-separated list of hosts, and automatically:
+  1. Checks if the host exists in VMware vCenter inventory.
+     If yes -> Triggers VMware REST API hard reset and verifies completion.
+  2. If the host is not a VM or vCenter does not find it:
+     Falls back to BMC / IPMI chassis power cycle (ipmitool / Redfish).
+  3. Verifies success and reports a clear status back to DeepAgent.
+
+AAP JOB TEMPLATE CONFIGURATION:
+-------------------------------
+  • Job Template Name : Unified Host Power Reset
+  • Playbook          : unified_host_power_reset.yml
+  • Inventory         : Localhost or Target Fleet Inventory
+  • Extra Variables   : Prompt on launch (enabled)
+  • Parameter Keys    : hostlist (e.g. hostlist: "rhel-srv01" or "srv01,srv02")
+
+--------------------------------------------------------------------------------
+FILE 1: unified_host_power_reset.yml (Main Playbook Entrypoint)
+--------------------------------------------------------------------------------
+---
+- name: Unified Host Out-of-Band Power Reset
+  hosts: localhost
+  gather_facts: false
+  vars:
+    target_hosts: "{{ hostlist | default(hostname | default(vm_name | default(''))) }}"
+    vc_host: "{{ vcenter_host | default(lookup('env', 'VMWARE_HOST') | default('vcenter.enterprise.local')) }}"
+    vc_user: "{{ vcenter_user | default(lookup('env', 'VMWARE_USER') | default('administrator@vsphere.local')) }}"
+    vc_pass: "{{ vcenter_password | default(lookup('env', 'VMWARE_PASSWORD') | default('secret')) }}"
+    bmc_user: "{{ ipmi_user | default('ADMIN') }}"
+    bmc_pass: "{{ ipmi_password | default('ADMIN') }}"
+
+  tasks:
+    - name: Split and Sanitize Target Host List
+      ansible.builtin.set_fact:
+        host_items: "{{ target_hosts.split(',') | map('trim') | reject('equalto', '') | list }}"
+
+    - name: Process Power Reset for Each Target
+      ansible.builtin.include_tasks:
+        file: inner_unified_reset.yml
+      loop: "{{ host_items }}"
+      loop_control:
+        loop_var: current_target
+
+--------------------------------------------------------------------------------
+FILE 2: inner_unified_reset.yml (Task Execution & Fallback Logic)
+--------------------------------------------------------------------------------
+---
+- name: Determine and Execute Reset Mechanism for {{ current_target }}
+  block:
+    # --------------------------------------------------------------------------
+    # Step 1: Attempt VMware REST API Discovery & Hard Reset
+    # --------------------------------------------------------------------------
+    - name: "[VMware Check] Obtain vCenter REST Session Token"
+      ansible.builtin.uri:
+        url: "https://{{ vc_host }}/api/session"
+        method: POST
+        user: "{{ vc_user }}"
+        password: "{{ vc_pass }}"
+        force_basic_auth: true
+        validate_certs: false
+        status_code: [200, 201]
+      register: vc_session
+      ignore_errors: true
+
+    - name: "[VMware Check] Search for Target in vCenter Inventory"
+      ansible.builtin.uri:
+        url: "https://{{ vc_host }}/api/vcenter/vm?names={{ current_target }}"
+        method: GET
+        headers:
+          vmware-api-session-id: "{{ vc_session.json }}"
+        validate_certs: false
+        status_code: 200
+      register: vm_lookup
+      when: vc_session is not failed and vc_session.json is defined
+      ignore_errors: true
+
+    - name: "[VMware Action] Trigger Hard Reset on VMware Virtual Machine"
+      ansible.builtin.uri:
+        url: "https://{{ vc_host }}/api/vcenter/vm/{{ vm_lookup.json[0].vm }}/power?action=reset"
+        method: POST
+        headers:
+          vmware-api-session-id: "{{ vc_session.json }}"
+        validate_certs: false
+        status_code: 200
+      register: vmware_reset_out
+      when:
+        - vm_lookup is not failed
+        - vm_lookup.json is defined
+        - (vm_lookup.json | length) > 0
+
+    - name: Record VMware Success Fact
+      ansible.builtin.set_fact:
+        reset_success: true
+        reset_mechanism: "VMware REST API"
+        reset_details: "Target VM: {{ current_target }} (ID: {{ vm_lookup.json[0].vm }})"
+      when: vmware_reset_out is defined and vmware_reset_out is not failed
+
+  rescue:
+    - name: Log VMware Non-Match or Fallback
+      ansible.builtin.debug:
+        msg: "Host {{ current_target }} not found in VMware inventory or vCenter unreachable. Falling back to BMC / IPMI."
+
+- name: Fallback to BMC / IPMI Power Cycle if Not Reset via VMware
+  when: reset_success is not defined or not reset_success
+  block:
+    - name: "[BMC Action] Dispatch Chassis Power Cycle / Power On via IPMItool"
+      ansible.builtin.command: >
+        ipmitool -I lanplus -H {{ current_target }} -U {{ bmc_user }} -P {{ bmc_pass }} chassis power cycle
+      register: ipmi_out
+      changed_when: "'Up/On' in ipmi_out.stdout or ipmi_out.rc == 0"
+      failed_when: false
+
+    - name: "[BMC Fallback] Fallback to Chassis Power On if Cycle Fails"
+      ansible.builtin.command: >
+        ipmitool -I lanplus -H {{ current_target }} -U {{ bmc_user }} -P {{ bmc_pass }} chassis power on
+      when: ipmi_out.rc != 0
+      register: ipmi_power_on_out
+      failed_when: false
+
+    - name: Evaluate BMC Execution Result
+      ansible.builtin.set_fact:
+        reset_success: "{{ (ipmi_out.rc == 0) or (ipmi_power_on_out is defined and ipmi_power_on_out.rc == 0) }}"
+        reset_mechanism: "BMC / IPMI Out-of-Band"
+        reset_details: "BMC Target: {{ current_target }}"
+
+- name: Validate Reset Success and Report Status
+  ansible.builtin.assert:
+    that:
+      - reset_success is defined
+      - reset_success | bool
+    fail_msg: "STATUS: FAILED_RESET. Target {{ current_target }} could not be reset via VMware or BMC/IPMI."
+    success_msg: "STATUS: SUCCESS. Action: Out-of-Band Power Reset. Mechanism: {{ reset_mechanism }}. Details: {{ reset_details }}."
+
+================================================================================
+END OF PLAYBOOK PACKAGE
+================================================================================

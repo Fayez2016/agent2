@@ -1,0 +1,45 @@
+================================================================================
+PART 1 REPORT: ROOT AGENT PROMPT UPDATE & DELEGATION ENFORCEMENT
+================================================================================
+Target System: Enterprise DeepAgent SRE Automation
+Recipient: fayez.soufyani@gmail.com
+Status: Applied & Verified Locally (PASS)
+Git Commit: f853557 ("fix(sre): enforce immediate patching delegation on root agent...")
+
+--------------------------------------------------------------------------------
+1. THE PROBLEM OBSERVED (FROM SCREENSHOT & LOGS)
+--------------------------------------------------------------------------------
+When a patching request for an inventory group was submitted:
+  - The Root Agent (linux_sre) has discovery tools (ansible_get_server_info,
+    ansible_check_host_online, ansible_run_command) in its direct toolset.
+  - Instead of handing off the job to fleet_patcher, the Root Agent started 
+    probing the target hosts directly.
+  - When it encountered an offline host, it abandoned the patch workflow and 
+    jumped into hardware IPMI troubleshooting, preventing unified_fleet_patch.yml
+    from ever launching.
+
+--------------------------------------------------------------------------------
+2. ROOT AGENT PROMPT ENFORCEMENT (config/agents_fleet.yaml)
+--------------------------------------------------------------------------------
+The Root Agent's system_prompt has been updated with strict constraints:
+
+  "MANDATORY OPERATIONAL WORKFLOW (FOLLOW STRICTLY):
+   1. MANDATORY SUBAGENT DELEGATION FOR PATCHING:
+      - For any OS patching, package updates, or maintenance window on standalone 
+        servers or inventory groups: You MUST IMMEDIATELY call:
+        task(subagent_type='fleet_patcher', description=...)
+      - DO NOT run pre-flight checks (ansible_get_server_info, ansible_check_host_online) 
+        prior to delegation.
+      - DO NOT troubleshoot unreachable nodes or run ad-hoc recovery prior to delegation; 
+        the unified patching workflow and subagents handle offline/failed nodes deterministically.
+      - For all Pacemaker/Corosync HA cluster operations: You MUST call:
+        task(subagent_type='pcs_cluster_specialist', description=...).
+      - DO NOT execute patching directly as the Root Agent."
+
+--------------------------------------------------------------------------------
+3. VERIFICATION RESULT
+--------------------------------------------------------------------------------
+- Synchronized to PostgreSQL database via ./manage_fleet_config.sh sync.
+- 5-Point Health Check Passed 100% clean (HTTP 200 OK).
+- The Root Agent will now immediately hand off any patching task to fleet_patcher.
+================================================================================

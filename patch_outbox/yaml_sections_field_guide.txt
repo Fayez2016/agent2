@@ -1,0 +1,119 @@
+================================================================================
+TECHNICAL SPECIFICATION: YAML CONFIGURATION SECTIONS & FIELD GUIDE
+================================================================================
+File Path: config/agents_fleet.yaml
+Deployment Method: ./manage_fleet_config.sh sync config/agents_fleet.yaml
+Recipient: fayez.soufyani@gmail.com
+Status: Operational Guide & Section Breakdown
+
+This guide explains EXACTLY which sections in config/agents_fleet.yaml control 
+each stage of the patching, triage, and email reporting workflows.
+
+--------------------------------------------------------------------------------
+1. SECTION: main_agent (The Root Orchestrator Entry Gate)
+--------------------------------------------------------------------------------
+Location in YAML: Lines 3 to 23
+
+Fields:
+  key_name         : "linux_sre"
+  display_name     : "Linux SRE Lead Agent"
+  model_provider   : "openrouter" (or custom_openai / groq)
+  model_name       : "qwen/qwen3.8-27b"
+  system_prompt    : Primary prompt guiding user intent and subagent delegation.
+
+What it controls:
+  - When you type "Patch group AppTier_Prod", this agent receives the message first.
+  - RULE ENFORCED: Must call task(subagent_type='fleet_patcher') IMMEDIATELY.
+  - RULE ENFORCED: Prohibited from calling ansible_get_server_info or ad-hoc 
+    troubleshooting prior to delegation. This prevents timeouts on large inventories.
+
+--------------------------------------------------------------------------------
+2. SECTION: subagents -> fleet_patcher (Batch Execution & Initial Report)
+--------------------------------------------------------------------------------
+Location in YAML: Lines 72 to 125
+
+Fields:
+  display_name     : "Enterprise Fleet Patching Specialist"
+  description      : Tells the Root Agent when to delegate to this subagent.
+  tools            : Exactly 4 core tools:
+                     - ansible_launch_fleet_patch
+                     - ansible_evaluate_job_run
+                     - ansible_send_email
+                     - hitl_request_approval
+  system_prompt    : 4-stage operational directive:
+                     Stage 1: Direct unified launch (ansible_launch_fleet_patch)
+                     Stage 2: Deterministic job evaluation (ansible_evaluate_job_run)
+                     Stage 3: Autonomous triage chaining (delegates to rhel_diagnostician)
+                     Stage 4: Formatted Executive Email 1 (ansible_send_email)
+
+What it controls:
+  - Launches Unified Fleet Patch (AAP template 131) with serial: 200.
+  - Prevents false-positive success if hosts were skipped by AAP limits.
+  - Sends EMAIL 1: [SRE Report] Fleet Patching Execution Report.
+  - Hands off the failed host dictionary directly to rhel_diagnostician.
+
+--------------------------------------------------------------------------------
+3. SECTION: subagents -> rhel_diagnostician (The Fixer & Re-Patching Subagent)
+--------------------------------------------------------------------------------
+Location in YAML: Lines 126 to 172
+
+Fields:
+  display_name     : "RHEL Diagnostic and Recovery Specialist"
+  description      : Specialized subagent for host telemetry, triage, and recovery.
+  tools            :
+                     - ansible_retry_patching_host      (Fix + Re-Patch tool)
+                     - ansible_escalate_to_incident_ticket (ServiceNow / Jira)
+                     - ansible_check_host_online        (SSH Port 22 probe)
+                     - ansible_run_command              (Process & log inspection)
+                     - ansible_expand_fs                (Filesystem expansion)
+                     - ansible_console_power_on         (Out-of-band IPMI recovery)
+                     - ansible_vmware_reset             (Virtual machine reset)
+                     - ansible_send_email               (Follow-up email dispatcher)
+                     - hitl_request_approval            (Approval gate)
+  system_prompt    : Fixer operating rules and hard circuit breakers:
+                     1. Maximum 2 retries per host (via ansible_retry_patching_host)
+                     2. Maximum 1 out-of-band power cycle
+                     3. Action Matrix:
+                        - PKG_LOCK     -> Clear PID & retry patch
+                        - STORAGE_FULL -> Vacuum logs, expand /var, retry patch
+                        - REBOOT_HANG  -> IPMI power cycle, probe port 22
+                        - RPM_CONFLICT -> Escalate immediately to ticket
+                     4. Summary Reporting:
+                        Dispatches EMAIL 2: [SRE Report] Host Remediation & Post-Fix Status.
+
+What it controls:
+  - This subagent ensures that fixing a server ALSO re-runs the patch.
+  - Dispatches EMAIL 2: The follow-up report detailing which failed nodes were 
+    successfully patched vs. escalated to tickets.
+
+--------------------------------------------------------------------------------
+4. SECTION: skills -> fleet-patching (The Declarative SOP)
+--------------------------------------------------------------------------------
+Location in YAML: Lines 287 to 328
+
+Fields:
+  display_name     : "Enterprise Linux Fleet Patching SOP"
+  domain_category  : "linux"
+  content_markdown : Full Markdown documentation of the 5-stage procedure.
+
+What it controls:
+  - Serves as the authoritative knowledge base and SOP retrieved by agents.
+  - Aligned 100% with ansible_launch_fleet_patch and deterministic evaluation.
+
+--------------------------------------------------------------------------------
+5. HOW TO EDIT, SYNC, AND DEPLOY SAFELY
+--------------------------------------------------------------------------------
+Whenever you modify any of the sections above in config/agents_fleet.yaml:
+
+  1. Push the YAML into the live PostgreSQL database and reload service:
+     ./manage_fleet_config.sh sync config/agents_fleet.yaml
+
+  2. Verify the 5-point system health smoke test:
+     ./scripts/pod_snapshot_and_test.sh test
+
+  3. Run the complete end-to-end simulation and receive test email:
+     python3 scripts/test_e2e_patching_and_email.py
+
+================================================================================
+End of YAML Sections & Field Guide.
+================================================================================

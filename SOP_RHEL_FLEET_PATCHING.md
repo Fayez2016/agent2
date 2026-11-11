@@ -67,5 +67,5 @@ This procedure applies to all RHEL 7, 8, and 9 servers.
 
 ## 8. Contingency Plan
 - **HA Quorum Loss:** If an HA node fails to rejoin, HALT the rolling update immediately.
-- **Boot Failure:** Use `ansible_vmware_reset` to perform a hard reset if a node fails to respond to SSH after reboot.
+- **Boot Failure:** Use `ansible_unified_host_reset` to perform an out-of-band power cycle if a node fails to respond to SSH after reboot.
 - **Resource Failure:** Use `ansible_fix_pcs` or manual intervention.

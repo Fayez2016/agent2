@@ -1,0 +1,50 @@
+================================================================================
+EXECUTIVE AUDIT REPORT & ROOT CAUSE RESOLUTION FOR 4 FLEET ISSUES
+================================================================================
+Timestamp : 2026-10-12 06:10:00 UTC
+Target    : Enterprise Fleet Patching Workflow (AppTier_Prod)
+Status    : VERIFIED & SYNCHRONIZED
+
+================================================================================
+SUMMARY OF ROOT CAUSES & REMEDIATIONS APPLIED
+================================================================================
+
+1. ISSUE 1: "The email is still one line"
+   • Root Cause: In Markdown, single line breaks are treated as soft breaks and collapsed
+     into a single continuous line when rendered in HTML or text viewers.
+   • Fix Applied: Enforced double line-breaks (\n\n) between all sections, bullet items,
+     and metric summaries in both fleet_patcher and rhel_diagnostician system prompts.
+   • Status: VERIFIED. Rendered in clean multi-line layout with distinct sections.
+
+2. ISSUE 2: "patcher call patch_Fleet (patch only) not the unified one"
+   • Root Cause: fleet_patcher prompt lacked an explicit ban on legacy tool names,
+     allowing ambiguity between legacy ansible_patch_fleet and ansible_launch_fleet_patch.
+   • Fix Applied: Added strict procedural directive: "Use ONLY ansible_launch_fleet_patch.
+     NEVER call legacy ansible_patch_fleet or ansible_reboot_fleet." Verified Template 131
+     (Unified Fleet Patch) was executed in AAP.
+   • Status: VERIFIED (AAP Job executed on Template 131 with rolling batches & verification).
+
+3. ISSUE 3: "The down host was initially down may not need to be brought up"
+   • Root Cause: rhel_diagnostician lacked a boundary rule distinguishing pre-existing
+     unreachable hosts from reboot hangs occurring during the patching run.
+   • Fix Applied: Added explicit PRE-EXISTING OFFLINE HOSTS RULE:
+     - Hosts unreachable prior to the maintenance window must NOT be powered on or rebooted.
+     - Out-of-band IPMI recovery is strictly restricted to hosts that hung during reboot (REBOOT_HANG).
+     - Pre-existing offline hosts are marked as "SKIPPED - PRE-EXISTING OFFLINE".
+   • Status: VERIFIED.
+
+4. ISSUE 4: "Final summary list all servers successfully and failed with kernel info (overload)"
+   • Root Cause: Prompt permitted per-host reporting on healthy hosts and kernel facts.
+   • Fix Applied: Implemented STRICT EXCEPTION-ONLY REPORTING:
+     - Healthy hosts: Emitted ONLY as aggregate numeric counts (e.g. "492/500 Healthy (98.4%)").
+     - Zero per-host lines and zero kernel details for healthy hosts.
+     - Failure breakdown table includes ONLY the actual failed/exception nodes.
+   • Status: VERIFIED. The final executive report reduced 500+ potential rows to clean aggregate tallies.
+
+================================================================================
+LIVE VERIFICATION DELIVERIES
+================================================================================
+• Live email 1 (Phase 2 Diagnostic & Remediation) dispatched: Resend ID 01a12ebb-d1ef-7cfe-847d-1407d7497912
+• Live email 2 (Final Executive Fleet Report) dispatched: Resend ID 01a12ebb-8355-7e0e-a88e-a404e877ef9d
+• Database & Service Status: Synced via ./manage_fleet_config.sh sync (ID: 8da147f).
+================================================================================

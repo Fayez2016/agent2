@@ -1,0 +1,67 @@
+================================================================================
+ENTERPRISE SRE AUTOMATION: TODAY'S ACTION PLAN & EXECUTION ROADMAP
+================================================================================
+Date: 2026-10-12
+Recipient: fayez.soufyani@gmail.com
+Target Fleet: Enterprise Standalone & RHEL Infrastructure
+Status: Ready for Staged Execution
+
+--------------------------------------------------------------------------------
+1. CONTEXT & WHAT WAS ACCOMPLISHED YESTERDAY
+--------------------------------------------------------------------------------
+- Resolved the 5 operational tracking issues in `config/agents_fleet.yaml`.
+- Aligned active model tag to `qwen/qwen3.8-27b` across all agents and DB.
+- Prevented Root Agent pre-flight timeouts by enforcing immediate delegation.
+- Modernized the Fleet Patching SOP (`skills.fleet-patching` & `skill.md`) to use 
+  the Unified Playbook (`ansible_launch_fleet_patch`).
+- Developed, compiled, and verified the end-to-end local test script:
+  `scripts/test_e2e_patching_and_email.py`.
+- Formatted executive email dashboard verified and delivered to your inbox.
+
+--------------------------------------------------------------------------------
+2. TODAY'S 3-STAGE ACTION PLAN
+--------------------------------------------------------------------------------
+
+STAGE 1: ENABLE AUTONOMOUS 2-STAGE REMEDIATION CHAINING
+--------------------------------------------------------------------------------
+Goal: Ensure failed hosts are automatically fixed AND re-patched without pausing,
+      followed by the second remediation email.
+Action:
+  1. Update `fleet_patcher`'s Stage 3 directive in `config/agents_fleet.yaml`:
+     - When `failed_count > 0`, `fleet_patcher` automatically invokes 
+       `task(subagent_type='rhel_diagnostician')`.
+     - `rhel_diagnostician` executes the Fix + Re-Patch cycle:
+         * PKG_LOCK     -> Clears stale PID, calls `ansible_retry_patching_host`
+         * STORAGE_FULL -> Vacuums logs, calls `ansible_expand_fs`, re-patches
+         * REBOOT_HANG  -> IPMI hardware power cycles, re-probes port 22
+     - `rhel_diagnostician` automatically dispatches Email 2:
+       "[SRE Report] Host Remediation & Post-Fix Status Report".
+  2. Sync declarative configuration to live database:
+     ./manage_fleet_config.sh sync config/agents_fleet.yaml
+
+STAGE 2: PRE-FLIGHT VERIFICATION RUN (LOCAL SIMULATION)
+--------------------------------------------------------------------------------
+Goal: Verify both emails are generated and received in plain text.
+Action:
+  1. Run the unified test script locally:
+     python3 scripts/test_e2e_patching_and_email.py
+  2. Confirm receipt of:
+     - Email 1: "[SRE Report] Fleet Patching Execution Report - AppTier_Prod"
+     - Email 2: "[SRE Report] Host Remediation & Post-Fix Status Report"
+
+STAGE 3: SMALL-GROUP PRODUCTION VERIFICATION
+--------------------------------------------------------------------------------
+Goal: Validate execution against real enterprise inventory.
+Action:
+  1. Trigger maintenance run via Web UI or API:
+     "Patch the servers in inventory group AppTier_Prod with conditional reboot. 
+      Exclude sap-hana-node01. Send final reports to fayez.soufyani@gmail.com."
+  2. Verify execution telemetry:
+     - Root Agent delegates immediately to `fleet_patcher` (zero pre-flight probes).
+     - AAP executes `Unified Fleet Patch` with rolling batching (`serial: 200`).
+     - Post-patch evaluation parses job statistics deterministically.
+     - Failed nodes auto-remediated, re-patched, and reported via Email.
+
+================================================================================
+Generated and verified by DeepAgent SRE Automation.
+================================================================================

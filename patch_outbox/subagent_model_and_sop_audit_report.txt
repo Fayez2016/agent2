@@ -1,0 +1,73 @@
+================================================================================
+TECHNICAL ARCHITECTURE & SOP AUDIT REPORT
+================================================================================
+Recipient: fayez.soufyani@gmail.com
+Status: Operational Review & Dispatch
+Subject: [SRE Report] Subagent Model Customization Analysis & Fleet Patching SOP Audit
+
+--------------------------------------------------------------------------------
+1. CAN A SUBAGENT HAVE A DIFFERENT MODEL THAN THE ROOT AGENT?
+--------------------------------------------------------------------------------
+SHORT ANSWER:
+  - DeepAgents Framework Capability : YES (Fully supported natively)
+  - Current Database & Sync Schema  : Currently inherits root agent model
+
+DETAILED ANALYSIS:
+  1. Framework Level (deepagents Python package):
+     - The underlying SubAgent schema (`deepagents.middleware.subagents.SubAgent`)
+       natively defines:
+         model: NotRequired[str | BaseChatModel]
+     - This means the framework fully supports assigning a distinct LLM model 
+       per subagent (for instance, assigning a lightweight/fast model like 
+       qwen3:1.7b to routine triage, and a 72B model to complex cluster operations).
+
+  2. Current Production Implementation & Database Schema:
+     - In the active deployment, the PostgreSQL table `domain_subagents` does not 
+       yet store a dedicated `model_name` or `model_provider` column.
+     - In `/app/app/agent_engine.py`, subagents inherit the compiled root LLM 
+       instance (`get_llm_instance(provider=model_provider, model_name=model_name)`).
+     - CONCLUSION: If you want individual subagents to run custom models, 
+       a non-breaking schema update can add `model_name` and `model_provider` to 
+       `domain_subagents` and pass it to `SubAgent(..., model=sub_llm)`.
+
+--------------------------------------------------------------------------------
+2. FLEET PATCHING SOP AUDIT (skills -> fleet-patching)
+--------------------------------------------------------------------------------
+STATUS: UNCHANGED & INTACT
+
+The Declarative SOP under `skills.fleet-patching` in `config/agents_fleet.yaml`:
+  - Retains all 6 core execution rules:
+      1. Always Use Planning Tool (`write_todos`)
+      2. Unified Parameters (`target_group`, `excluded_hosts`, `reboot_if_needed`)
+      3. Exception-Only Reporting (1-line summary tally for healthy machines)
+      4. Strict Circuit Breaker (Max 2 retries, max 1 IPMI cycle)
+      5. Strict Completion Boundary (Port 22 SSH reachable = 100% complete)
+      6. Prohibition on Ad-Hoc Bootloader Edits (No ad-hoc grubby/kernel removals)
+  - Retains all 5 procedural SOP stages:
+      Stage 1: Target Fleet Segregation
+      Stage 2: Batch DNF Package Updates & Conditional Reboot
+      Stage 3: Verify Reachability & Health
+      Stage 4: Bounded Triage Delegation
+      Stage 5: Final SRE Summary Report & Email Notification
+
+--------------------------------------------------------------------------------
+3. SUMMARY OF RECENT CHANGES (APPLIED TO FLEET_PATCHER SUBAGENT ONLY)
+--------------------------------------------------------------------------------
+While the SOP markdown content remains unchanged, the `fleet_patcher` subagent's
+operational tools and procedural prompt were optimized as follows:
+  - Tool Streamlining: Reduced tools from 7 down to 4 core actions:
+      * `ansible_launch_fleet_patch`
+      * `ansible_evaluate_job_run`
+      * `ansible_send_email`
+      * `hitl_request_approval`
+  - Removal of Pre-Flight Probes: Stripped `ansible_get_server_info` to eliminate 
+    timeouts and repeated loops across 1,000+ server inventories.
+  - Anti-Hallucination & Anti-False-Positive Rules:
+      * Skipped hosts resulting in 0 processed hosts are reported as 
+        "INCOMPLETE / SKIPPED" instead of false "SUCCESS".
+      * Banned hallucinated status strings (e.g., "ls status ok").
+  - Formatted Dashboard: Replaced single cramped line with structured recap table.
+
+================================================================================
+Generated and verified by DeepAgent SRE Automation.
+================================================================================

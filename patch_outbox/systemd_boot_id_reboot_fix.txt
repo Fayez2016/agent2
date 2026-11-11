@@ -1,0 +1,50 @@
+SYSTEMD SERVICE & PODMAN BOOT ID RESOLUTION
+
+Issue Analysis:
+During host reboot, rootless Podman containers can fail to initialize under systemd due to:
+1. Podman boot ID mismatch / stale lockfiles in ~/.local/share/containers/storage/libpod/alive and bolt_state.db.
+2. Orphaned rootlessport or conmon PID files surviving an ungraceful shutdown and holding ports (e.g., port 8080).
+3. Stale locks in the temporary runtime directories (%t/containers and %t/libpod).
+
+Solution Applied:
+The systemd user unit ~/.config/systemd/user/deepagent-pod.service has been upgraded with comprehensive pre-start cleanup directives (ExecStartPre) so that every system boot flushes obsolete locks and lingering processes before invoking 'podman pod start':
+
+Updated Service Definition (~/.config/systemd/user/deepagent-pod.service):
+--------------------------------------------------------------------------------
+[Unit]
+Description=DeepAgent Production Pod & Microservices
+Documentation=man:podman-pod(1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PODMAN_SYSTEMD_UNIT=%n
+
+# Clean any stale boot locks, lingering conmon PIDs, and orphaned port proxies
+ExecStartPre=-/usr/bin/pkill -9 rootlessport
+ExecStartPre=-/usr/bin/pkill -9 conmon
+ExecStartPre=-/bin/rm -f %h/.local/share/containers/storage/libpod/alive
+ExecStartPre=-/bin/rm -f %h/.local/share/containers/storage/libpod/bolt_state.db
+ExecStartPre=-/bin/sh -c '/bin/rm -rf %t/containers/* %t/libpod/* %h/.local/share/containers/storage/overlay-containers/*/userdata/conmon.pid 2>/dev/null || true'
+
+# Start the full production pod and all member microservices by name
+ExecStart=/usr/bin/podman pod start deepagent-prod-pod
+
+# Gracefully stop the pod on system shutdown
+ExecStop=/usr/bin/podman pod stop -t 15 deepagent-prod-pod
+
+[Install]
+WantedBy=default.target
+--------------------------------------------------------------------------------
+
+Verification & Status:
+1. Orphaned conmon and rootlessport processes were cleared.
+2. The production pod 'deepagent-prod-pod' was started successfully.
+3. All 5 critical microservices passed the 5-point automated smoke verification:
+   - Container states: PASS (All running)
+   - Python imports: PASS
+   - FastMCP listeners (Ports 8000 & 8001): PASS
+   - Internal API backend (Port 8642): PASS
+   - HTTPS endpoint (Port 8443): PASS (HTTP 200 OK)

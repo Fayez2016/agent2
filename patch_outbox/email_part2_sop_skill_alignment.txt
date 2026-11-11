@@ -1,0 +1,57 @@
+================================================================================
+PART 2 REPORT: FLEET PATCHING SOP & SKILL ALIGNMENT REPORT
+================================================================================
+Target System: Enterprise DeepAgent SRE Automation
+Recipient: fayez.soufyani@gmail.com
+Status: Applied & Verified Locally (PASS)
+Git Commit: f853557 ("fix(sre): enforce immediate patching delegation on root agent...")
+
+--------------------------------------------------------------------------------
+1. WHY THE SOP NEEDED MODERNIZATION
+--------------------------------------------------------------------------------
+The previous SOP skill files (both in database and in deepagent_system/skills/)
+referenced legacy piecemeal execution:
+  - Stage 1: Target Host Discovery & Extraction
+  - Stage 2: Batch DNF Package Updates (ansible_patch_fleet)
+  - Stage 3: Managed Reboot (ansible_reboot_fleet)
+  - Stage 4: Verify Port 22 Online (ansible_check_host_online)
+
+When the agent read this procedure, it attempted multi-step manual loops. 
+On large inventories (1,000+ servers), this triggered context overflow, 
+gateway timeouts, and premature triage loops on pre-existing offline hosts.
+
+--------------------------------------------------------------------------------
+2. MODERNIZED UNIFIED SOP (skill.md & config/agents_fleet.yaml)
+--------------------------------------------------------------------------------
+The SOP has been aligned with the unified playbook architecture:
+
+  Stage 1: Target Fleet Segregation
+    - Define AAP inventory target_group and excluded_hosts.
+    - Isolate HA cluster nodes for pcs_cluster_specialist.
+
+  Stage 2: Unified Batch Execution & Conditional Reboot
+    - Tool: ansible_launch_fleet_patch
+    - Arguments: {"target_group": "...", "excluded_hosts": "...", "reboot_if_needed": true}
+    - Unified Playbook (unified_fleet_patch.yml) natively handles rolling waves 
+      (serial: 200), package updates, needs-restarting -r checks, and post-reboot 
+      SSH verification in a single deterministic execution.
+
+  Stage 3: Deterministic Job Evaluation & Verification
+    - Tool: ansible_evaluate_job_run
+    - Arguments: {"job_id": <job_id>}
+    - Queries AAP recaps. If total_processed == 0 or hosts were skipped by limits,
+      reports as "INCOMPLETE / SKIPPED" (strictly prevents false positives).
+
+  Stage 4: Bounded Triage Delegation
+    - If failures > 0, delegates ONLY the failed host map to rhel_diagnostician.
+
+  Stage 5: Final SRE Summary Report & Email Notification
+    - Dispatches structured multi-line Executive Dashboard via ansible_send_email.
+
+--------------------------------------------------------------------------------
+3. LOCAL VALIDATION
+--------------------------------------------------------------------------------
+- Updated skill.md on filesystem and synchronized domain_skills in PostgreSQL.
+- Verified service reloaded cleanly and smoke test passed (HTTP 200 OK).
+- The agent and subagents are now 100% aligned on the Unified Workflow.
+================================================================================

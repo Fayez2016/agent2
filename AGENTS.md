@@ -22,7 +22,7 @@
   - `PCS Resource Move`
   - `PCS Resource Clear`
   - `Reboot Host`
-  - `VMware VM Reset`
+  - `Unified Host Power Reset`
   - `Limited Run Any Command` (Use this for `ansible_run_command`)
 - **Workflow:** 1. Request HITL with the exact action name. 2. Wait for GRANTED. 3. Execute the tool.
 
@@ -41,5 +41,8 @@
 - **Strict Privacy in All Emails:** Never include any references to Aramco, internal private IPs (10.x, 172.x, 192.168.x), or internal hostnames. Always sanitize to generic terms (`enterprise`, `rhel-node01`, `enterprise.local`).
 - **Code Change Freeze:** Application code changes are frozen. Do NOT modify Python application code unless explicitly requested by the user. Focus work exclusively on YAML declarative configurations (`config/agents_fleet.yaml`), agent prompts, and SOPs.
 - **Mandatory Safe Update Pipeline:** When an application or infrastructure update IS required, Antigravity MUST execute the update via `scripts/apply_update_with_snapshot_and_rollback.sh` to ensure pre-update snapshots, post-update smoke verification, automatic rollback on failure, and clean Git commits on success.
+- **MCP & Container Scope Rule:** Whenever an MCP server (`ansible_mcp_server.py`, `sop_mcp_server.py`) or containerized service code is modified outside pure YAML configuration:
+  1. Antigravity MUST explicitly notify the user that an in-container update is required on the airgap server.
+  2. Antigravity MUST provide a self-contained hot-fix script with pre-update snapshot wrapper (e.g. `scripts/apply_fleet_patch_container_fix.sh`), and NEVER assume `./manage_fleet_config.sh sync` alone will update container binaries.
 - **Always Test Locally First:** Always test and verify solutions locally before presenting or delivering them to the user.
 

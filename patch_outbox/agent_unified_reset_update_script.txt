@@ -1,0 +1,103 @@
+================================================================================
+AIRGAP UPDATE SCRIPT: AGENT CONFIGURATION & MCP TOOLS (UNIFIED RESET)
+================================================================================
+
+PURPOSE:
+--------
+This script updates the DeepAgent system on your air-gapped server to support
+the Unified Host Power Reset architecture:
+  1. Updates the FastMCP Ansible Execution server (ansible_mcp_server.py).
+  2. Updates the Dedicated SOP FastMCP server (sop_mcp_server/server.py).
+  3. Updates the declarative agent fleet configuration (config/agents_fleet.yaml)
+     with the new prompt engineering and tool assignments.
+  4. Automatically restarts containers and synchronizes configuration to PostgreSQL.
+  5. Runs the strict 5-point verification smoke test.
+
+USAGE ON AIR-GAPPED SERVER:
+---------------------------
+Save this script as `deploy_unified_host_reset_airgap.sh`, make it executable,
+and run:
+  chmod +x deploy_unified_host_reset_airgap.sh
+  ./deploy_unified_host_reset_airgap.sh
+
+================================================================================
+SCRIPT: deploy_unified_host_reset_airgap.sh
+================================================================================
+#!/usr/bin/env bash
+# ==============================================================================
+# Script: deploy_unified_host_reset_airgap.sh
+# Purpose:
+#   Self-contained 1-click update for DeepAgent airgapped environment.
+#   Takes container snapshot, updates MCP microservices & agents config,
+#   restarts containers, syncs to DB, and executes verification test.
+# ==============================================================================
+
+set -euo pipefail
+
+BOLD='\033[1m'
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+
+SNAPSHOT_TAG="pre_unified_reset_$(date +%Y%m%d_%H%M%S)"
+
+echo -e "${CYAN}${BOLD}==============================================================================${NC}"
+echo -e "${CYAN}${BOLD}   🚀 1-CLICK AIRGAP SYNC: UNIFIED HOST POWER RESET (FAST-MCP & AGENTS)       ${NC}"
+echo -e "${CYAN}${BOLD}==============================================================================${NC}"
+
+# Step 1: Pre-update snapshot
+echo -e "\n${BOLD}[1/5] Capturing Container Safety Snapshot...${NC}"
+if [ -f "scripts/pod_snapshot_and_test.sh" ]; then
+    bash scripts/pod_snapshot_and_test.sh snapshot "${SNAPSHOT_TAG}" || echo -e "${YELLOW}Warning: Snapshot returned non-zero, continuing...${NC}"
+fi
+
+# Step 2: Ensure directories exist
+mkdir -p deepagent_system/ansible_playbooks deepagent_system/sop_mcp_server config scripts
+
+# Step 3: Copy to containers & restart MCP microservices
+echo -e "\n${BOLD}[2/5] Updating deepagent-ansible-mcp Container...${NC}"
+if podman ps --format "{{.Names}}" | grep -q "^deepagent-ansible-mcp$"; then
+    podman cp deepagent_system/ansible_mcp_server.py deepagent-ansible-mcp:/app/ansible_mcp_server.py
+    podman restart deepagent-ansible-mcp >/dev/null
+    echo -e "  • deepagent-ansible-mcp updated and restarted: ${GREEN}✓${NC}"
+else
+    echo -e "  • ${YELLOW}deepagent-ansible-mcp not running, skipping copy.${NC}"
+fi
+
+echo -e "\n${BOLD}[3/5] Updating deepagent-sop-mcp Container...${NC}"
+if podman ps --format "{{.Names}}" | grep -q "^deepagent-sop-mcp$"; then
+    podman cp deepagent_system/sop_mcp_server/server.py deepagent-sop-mcp:/app/server.py
+    podman restart deepagent-sop-mcp >/dev/null
+    echo -e "  • deepagent-sop-mcp updated and restarted: ${GREEN}✓${NC}"
+else
+    echo -e "  • ${YELLOW}deepagent-sop-mcp not running, skipping copy.${NC}"
+fi
+
+# Step 4: Sync Agents Config into PostgreSQL DB
+echo -e "\n${BOLD}[4/5] Synchronizing Declarative Fleet Agents Config to PostgreSQL...${NC}"
+if [ -f "./manage_fleet_config.sh" ]; then
+    ./manage_fleet_config.sh sync config/agents_fleet.yaml >/dev/null
+    echo -e "  • agents_fleet.yaml synced and deepagent-service reloaded: ${GREEN}✓${NC}"
+else
+    echo -e "  • ${YELLOW}./manage_fleet_config.sh not found, skipping sync.${NC}"
+fi
+
+# Step 5: Verification Smoke Test
+echo -e "\n${BOLD}[5/5] Running Post-Update Verification Smoke Test...${NC}"
+sleep 3
+if [ -f "scripts/pod_snapshot_and_test.sh" ]; then
+    bash scripts/pod_snapshot_and_test.sh test
+fi
+
+echo -e "\n${GREEN}${BOLD}==============================================================================${NC}"
+echo -e "${GREEN}${BOLD}   🎉 AIRGAP SYNC & DEPLOYMENT COMPLETED SUCCESSFULLY!                        ${NC}"
+echo -e "${GREEN}${BOLD}==============================================================================${NC}"
+echo -e "  • FastMCP Tool Active : 'ansible_unified_host_reset'"
+echo -e "  • HITL Action Name    : 'Unified Host Power Reset'"
+echo -e "  • Subagent Configured : 'rhel_diagnostician' & 'ha_cluster_patcher'\n"
+
+==============================================================================
+END OF AGENT UPDATE SCRIPT PACKAGE
+==============================================================================

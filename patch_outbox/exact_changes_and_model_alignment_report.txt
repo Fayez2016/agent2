@@ -1,0 +1,62 @@
+================================================================================
+EXACT CHANGES & OPERATIONAL DIRECTIVE CLARIFICATION REPORT
+================================================================================
+Recipient: fayez.soufyani@gmail.com
+Status: Applied, Synchronized, & Tested
+Active Model Tag: qwen/qwen3.8-27b
+
+--------------------------------------------------------------------------------
+1. MODEL ALIGNMENT: AIRGAP QWEN 3.8
+--------------------------------------------------------------------------------
+Action Taken:
+  - Both config/agents_fleet.yaml and PostgreSQL (domain_agents & system_settings)
+    have been updated to:
+      model_name: "qwen/qwen3.8-27b"
+  - Synchronized via ./manage_fleet_config.sh sync.
+  - Smoke test verified: HTTP 200 OK, all 5 health checks PASS.
+  - Live agent and all subagents are now running qwen/qwen3.8-27b.
+
+--------------------------------------------------------------------------------
+2. WHAT ARE THE "OPERATIONAL DIRECTIVES"?
+--------------------------------------------------------------------------------
+The "Operational Directives" are NOT a separate database field or separate YAML key.
+They are the explicit numbered instructions placed inside the "system_prompt" 
+of the agent and subagents that force deterministic execution.
+
+In fleet_patcher, the Operational Directives inside its system_prompt are:
+  Directive 1: DIRECT UNIFIED LAUNCH
+    - Immediately call ansible_launch_fleet_patch.
+    - No pre-flight discovery probes (eliminates timeouts on 1000s of hosts).
+  Directive 2: DETERMINISTIC EVALUATION & STRICT VERIFICATION
+    - Call ansible_evaluate_job_run(job_id).
+    - If total_processed == 0 or hosts are skipped: report as "INCOMPLETE / SKIPPED"
+      (NEVER report false success).
+    - Report verified numbers only: total_processed, success_count, failed_count.
+  Directive 3: EXCEPTION TRIAGE HANDOFF
+    - If failed_count > 0, hand off only failed hosts to rhel_diagnostician.
+  Directive 4: READABLE DASHBOARD REPORT & EMAIL DISPATCH
+    - Output multi-line tabular recap (prevent single condensed line).
+    - Dispatch plain-text report via ansible_send_email.
+
+--------------------------------------------------------------------------------
+3. EXACT DIFF / CHANGES APPLIED
+--------------------------------------------------------------------------------
+A. fleet_patcher Tools:
+   Before: 7 tools (included ansible_get_server_info, get_maintenance_hosts)
+   After : Exactly 4 tools:
+     - ansible_launch_fleet_patch
+     - ansible_evaluate_job_run
+     - ansible_send_email
+     - hitl_request_approval
+
+B. Fleet Patching SOP (skills.fleet-patching):
+   - 100% UNCHANGED and intact.
+   - Preserves all 6 execution rules and 5 SOP stages.
+
+C. Model Setting:
+   Before: qwen/qwen-2.5-72b-instruct
+   After : qwen/qwen3.8-27b
+
+================================================================================
+Everything is in sync and tested locally.
+================================================================================

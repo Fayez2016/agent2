@@ -1,0 +1,102 @@
+================================================================================
+ANSIBLE AAP PLAYBOOK OPTIONS FOR MULTILINE EMAIL FORMATTING
+================================================================================
+
+PROBLEM SUMMARY:
+----------------
+When passing multiline report text into the Ansible AAP job template extra_vars
+(e.g., body: >- or body: |), the community.general.mail module defaults to
+`subtype: html`. HTML parsers treat raw newlines as single spaces, causing the
+entire report to collapse into one unformatted line.
+
+Below are the two playbook solutions that resolve this permanently without
+modifying any Python agent code.
+
+================================================================================
+OPTION A: HTML WITH <pre> MONOSPACE FORMATTING (RECOMMENDED)
+================================================================================
+Why this option:
+- Retains clean HTML email styling.
+- Preserves all whitespace, indentation, newlines, and tabular alignment.
+- Uses standard monospace font (Consolas, Courier New).
+
+Complete Playbook Code:
+-----------------------
+---
+- name: Dispatch SRE Notification and Post-Mortem Report
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Send SRE Email Block
+      block:
+        - name: Send Notification via SMTP Relay
+          community.general.mail:
+            host: "{{ smtp_host | default('smtp.enterprise.local') }}"
+            port: "{{ smtp_port | default(25) }}"
+            to: "{{ recipient | default('fayez.soufyani@gmail.com') }}"
+            subject: "{{ subject | default('[SRE Report] Execution Summary') }}"
+            body: "<pre style=\"font-family: Consolas, 'Courier New', monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap; background-color: #fdfdfd; padding: 12px; border: 1px solid #e0e0e0; border-radius: 4px;\">{{ body | default('Maintenance execution report.') }}</pre>"
+            subtype: html
+          register: mail_out
+
+        - name: Report Email Dispatch Success
+          ansible.builtin.debug:
+            msg: "STATUS: SUCCESS. Notification delivered to {{ recipient }}."
+
+      rescue:
+        - name: Report Mailer Error
+          ansible.builtin.fail:
+            msg: >
+              STATUS: FAILED_EMAIL_DISPATCH.
+              Recipient: {{ recipient }}.
+              SMTP Host: {{ smtp_host | default('smtp.enterprise.local') }}.
+              Error: {{ mail_out.msg | default('Could not connect to SMTP relay') }}.
+
+
+================================================================================
+OPTION B: PURE PLAIN TEXT SUBTYPE (SUBTYPE: PLAIN)
+================================================================================
+Why this option:
+- Simplest possible change.
+- Changes `subtype: html` to `subtype: plain`.
+- Outlook and all mail clients render raw text exactly as received.
+
+Complete Playbook Code:
+-----------------------
+---
+- name: Dispatch SRE Notification and Post-Mortem Report
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Send SRE Email Block
+      block:
+        - name: Send Notification via SMTP Relay
+          community.general.mail:
+            host: "{{ smtp_host | default('smtp.enterprise.local') }}"
+            port: "{{ smtp_port | default(25) }}"
+            to: "{{ recipient | default('fayez.soufyani@gmail.com') }}"
+            subject: "{{ subject | default('[SRE Report] Execution Summary') }}"
+            body: "{{ body | default('Maintenance execution report.') }}"
+            subtype: plain
+          register: mail_out
+
+        - name: Report Email Dispatch Success
+          ansible.builtin.debug:
+            msg: "STATUS: SUCCESS. Notification delivered to {{ recipient }}."
+
+      rescue:
+        - name: Report Mailer Error
+          ansible.builtin.fail:
+            msg: >
+              STATUS: FAILED_EMAIL_DISPATCH.
+              Recipient: {{ recipient }}.
+              SMTP Host: {{ smtp_host | default('smtp.enterprise.local') }}.
+              Error: {{ mail_out.msg | default('Could not connect to SMTP relay') }}.
+
+================================================================================
+RECOMMENDATION:
+--------------------------------------------------------------------------------
+Option A is recommended if you want the email to look modern with clean border
+and monospace styling while preserving line breaks. Option B is recommended if
+you want 100% native plain-text delivery with zero HTML tags.
+================================================================================

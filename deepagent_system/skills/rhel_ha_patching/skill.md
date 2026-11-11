@@ -14,7 +14,7 @@ This skill provides step-by-step guidance for performing a zero-downtime rolling
    - **Wave 2 (Peer Nodes)**: All secondary peer members.
 3. **Quorum Preservation**: NEVER patch or reboot Wave 1 and Wave 2 simultaneously. Complete Wave 1 across all clusters first, ensure full reintegration and quorum balance, and only then proceed to Wave 2.
 4. **Planning & Live Tracking**: Call `write_todos` to create the operational checklist tracking both waves and update each stage as it progresses.
-5. **Handling Anomalies**: If any node fails SSH connection check (`online: false`), invoke `ansible_console_power_on` (IPMI recovery) and re-verify before proceeding.
+5. **Handling Anomalies**: If any node fails SSH connection check (`online: false`), invoke `ansible_unified_host_reset` (request HITL approval for `Unified Host Power Reset`) and re-verify before proceeding.
 
 ## Step-by-Step SOP Stages
 
@@ -43,10 +43,10 @@ This skill provides step-by-step guidance for performing a zero-downtime rolling
 - Arguments: `{"hostlist": "<comma-separated-node1-names>"}`
 - Description: Probe SSH TCP Port 22 and validate kernel uptime.
 
-### Stage 6: Out-of-Band IPMI Recovery (Conditional)
-- Tool: `ansible_console_power_on`
+### Stage 6: Out-of-Band Unified Power Reset Recovery (Conditional)
+- Tool: `ansible_unified_host_reset`
 - Arguments: `{"hostlist": "<comma-separated-hung-node-names>"}`
-- Description: If any node timed out or encountered a soft-hang during reboot, immediately trigger out-of-band IPMI hardware power cycling, followed by `ansible_check_host_online` re-verification.
+- Description: If any node timed out or encountered a soft-hang during reboot, immediately trigger unified out-of-band power reset (request HITL approval for `Unified Host Power Reset`), followed by `ansible_check_host_online` re-verification.
 
 ### Stage 7: Reintegrate Node 1 (Unstandby)
 - Tool: `ansible_pcs_node_unstandby`

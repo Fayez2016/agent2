@@ -1,0 +1,171 @@
+================================================================================
+ANSIBLE DRAFT: MODULAR UNIFIED HOST OUT-OF-BAND POWER RESET
+================================================================================
+
+OVERVIEW:
+---------
+This modular draft implements the Unified Host Power Reset playbook for AAP:
+  • Single Major vCenter for all virtual machines (`cs-*` naming pattern).
+  • Redfish / IPMI for physical bare-metal servers (`ps-*` targeting `con-<host>.obm`).
+  • 1-to-many batching for VMware (single REST session for all VMs).
+  • 1-to-1 individual targeting for physical server BMCs.
+  • Future-proof: Respects AAP inventory variables (`oob_type`, `oob_ip`) when defined.
+
+================================================================================
+FILE 1: unified_host_power_reset.yml (Main Entrypoint Playbook)
+================================================================================
+---
+- name: Unified Out-of-Band Host Power Reset
+  hosts: localhost
+  gather_facts: false
+  vars:
+    # Accepts comma-separated list or single host from AAP extra_vars
+    raw_targets: "{{ hostlist | default(hostname | default(vm_name | default(''))) }}"
+
+    # Major vCenter credentials (configured once for all VMs)
+    vc_host: "{{ vcenter_host | default(lookup('env', 'VMWARE_HOST') | default('vcenter.enterprise.local')) }}"
+    vc_user: "{{ vcenter_user | default(lookup('env', 'VMWARE_USER') | default('administrator@vsphere.local')) }}"
+    vc_pass: "{{ vcenter_password | default(lookup('env', 'VMWARE_PASSWORD') | default('secret')) }}"
+
+    # Physical BMC / Redfish credentials
+    bmc_user: "{{ oob_user | default(lookup('env', 'BMC_USER') | default('ADMIN')) }}"
+    bmc_pass: "{{ oob_password | default(lookup('env', 'BMC_PASSWORD') | default('secret')) }}"
+
+  tasks:
+    - name: Parse and Sanitize Hostlist
+      ansible.builtin.set_fact:
+        target_list: "{{ raw_targets.split(',') | map('trim') | reject('equalto', '') | list }}"
+
+    - name: Abort If No Hosts Specified
+      ansible.builtin.fail:
+        msg: "No target hosts provided. Pass 'hostlist' in extra_vars."
+      when: target_list | length == 0
+
+    - name: Classify Target Hardware and Out-of-Band Identity
+      ansible.builtin.set_fact:
+        classified_targets: >-
+          {{
+            classified_targets | default([]) + [
+              {
+                'name': item,
+                'oob_type': (
+                  'vmware' if (hostvars[item]['oob_type'] | default('') == 'vmware' or item.startswith('cs'))
+                  else 'redfish' if (hostvars[item]['oob_type'] | default('') == 'redfish' or item.startswith('ps'))
+                  else 'unknown'
+                ),
+                'oob_endpoint': (
+                  vc_host if (hostvars[item]['oob_type'] | default('') == 'vmware' or item.startswith('cs'))
+                  else (hostvars[item]['oob_ip'] | default('con-' ~ item ~ '.obm'))
+                )
+              }
+            ]
+          }}
+      loop: "{{ target_list }}"
+
+    # --------------------------------------------------------------------------
+    # GROUP 1: VMware Targets (1 vCenter to Multiple VMs)
+    # --------------------------------------------------------------------------
+    - name: Extract VMware VM Targets
+      ansible.builtin.set_fact:
+        vmware_hosts: "{{ classified_targets | selectattr('oob_type', 'equalto', 'vmware') | map(attribute='name') | list }}"
+
+    - name: Dispatch VMware Reset Tasks (Major vCenter)
+      ansible.builtin.include_tasks: tasks/reset_vmware.yml
+      when: vmware_hosts | length > 0
+
+    # --------------------------------------------------------------------------
+    # GROUP 2: Physical / Redfish Targets (1-to-1 Chassis Power Resets)
+    # --------------------------------------------------------------------------
+    - name: Extract Physical Redfish Targets
+      ansible.builtin.set_fact:
+        physical_targets: "{{ classified_targets | selectattr('oob_type', 'equalto', 'redfish') | list }}"
+
+    - name: Dispatch Redfish 1-to-1 Power Resets
+      ansible.builtin.include_tasks: tasks/reset_redfish.yml
+      loop: "{{ physical_targets }}"
+      loop_control:
+        loop_var: current_phys
+      when: physical_targets | length > 0
+
+================================================================================
+FILE 2: tasks/reset_vmware.yml (VMware Reset Task List)
+================================================================================
+---
+# Authenticate once with vCenter REST API for all VMs in the batch
+- name: "[VMware] Obtain vCenter REST Session Token"
+  ansible.builtin.uri:
+    url: "https://{{ vc_host }}/api/session"
+    method: POST
+    user: "{{ vc_user }}"
+    password: "{{ vc_pass }}"
+    force_basic_auth: true
+    validate_certs: false
+    status_code: [200, 201]
+  register: vc_session
+
+# Reset each VM
+- name: "[VMware] Query VM IDs from vCenter"
+  ansible.builtin.uri:
+    url: "https://{{ vc_host }}/api/vcenter/vm?names={{ item }}"
+    method: GET
+    headers:
+      vmware-api-session-id: "{{ vc_session.json }}"
+    validate_certs: false
+    status_code: 200
+  loop: "{{ vmware_hosts }}"
+  register: vm_lookups
+
+- name: "[VMware] Trigger Hard Reset on Target Virtual Machines"
+  ansible.builtin.uri:
+    url: "https://{{ vc_host }}/api/vcenter/vm/{{ item.json[0].vm }}/power?action=reset"
+    method: POST
+    headers:
+      vmware-api-session-id: "{{ vc_session.json }}"
+    validate_certs: false
+    status_code: 200
+  loop: "{{ vm_lookups.results }}"
+  when:
+    - item.json is defined
+    - item.json | length > 0
+  register: vm_resets
+
+- name: "[VMware] Report VM Power Cycle Status"
+  ansible.builtin.debug:
+    msg: "STATUS: SUCCESS. Triggered hard power reset for VMware VM: {{ item.item }}"
+  loop: "{{ vm_resets.results }}"
+  when: item is not skipped
+
+================================================================================
+FILE 3: tasks/reset_redfish.yml (Physical Redfish & IPMI Fallback Task List)
+================================================================================
+---
+- name: "[Physical] Execute Power Reset on {{ current_phys.name }} (BMC: {{ current_phys.oob_endpoint }})"
+  block:
+    - name: "[Redfish] Trigger ForceRestart via Redfish API"
+      community.general.redfish_command:
+        category: Systems
+        command: PowerForceRestart
+        baseuri: "{{ current_phys.oob_endpoint }}"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_pass }}"
+      register: redfish_out
+      failed_when: false
+
+    # Fallback to ipmitool if Redfish port is closed or not enabled
+    - name: "[IPMI Fallback] Chassis Power Cycle via IPMItool"
+      ansible.builtin.command: >
+        ipmitool -I lanplus -H {{ current_phys.oob_endpoint }} -U {{ bmc_user }} -P {{ bmc_pass }} chassis power cycle
+      when: redfish_out.failed | default(true) or redfish_out.rc | default(0) != 0
+      register: ipmi_out
+      failed_when: false
+
+    - name: "[Physical] Evaluate Power Action Result"
+      ansible.builtin.assert:
+        that:
+          - (redfish_out is defined and not redfish_out.failed | default(true)) or (ipmi_out is defined and ipmi_out.rc == 0)
+        fail_msg: "STATUS: FAILED_RESET. Could not power cycle physical host {{ current_phys.name }} via Redfish or IPMI at {{ current_phys.oob_endpoint }}."
+        success_msg: "STATUS: SUCCESS. Physical host {{ current_phys.name }} reset successfully via {{ current_phys.oob_endpoint }}."
+
+================================================================================
+END OF PLAYBOOK DRAFT
+================================================================================

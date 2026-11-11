@@ -1,0 +1,51 @@
+================================================================================
+🚀 ENTERPRISE FLEET PATCHING OPERATIONAL REPORT
+================================================================================
+Target Inventory Group : AppTier_Prod
+Excluded Nodes         : sap-hana-node01 (fully excluded: no patching, no reboot, no verification)
+AAP Job Execution ID   : 49270
+Reboot Policy          : CONDITIONAL (needs-restarting -r) — no forced reboots
+Batching               : Rolling waves, serial 200
+Run Timestamps         : Recorded in AAP job 49270 record
+
+--------------------------------------------------------------------------------
+📊 FLEET EXECUTION SUMMARY
+--------------------------------------------------------------------------------
+  • Total Hosts Processed    : 500
+  • Successfully Updated     : 492 (98.4%)
+  • Failed / Exceptions      : 8 (1.6%)
+  • Excluded (not processed) : 1 (sap-hana-node01)
+
+--------------------------------------------------------------------------------
+📦 PATCHING, REBOOT & VERIFICATION DETAILS
+--------------------------------------------------------------------------------
+  • Stage 1 (DNF security patching / package updates): applied on 492 hosts;
+    8 hosts failed at Stage 1 (see exception table). Per-host package counts
+    are recorded in the AAP job 49270 record.
+  • Stage 2 (reboot check): conditional — reboot flagged only where
+    needs-restarting -r indicated installed updates require it.
+  • Stage 3 (rolling reboot): performed ONLY on hosts flagged reboot-required;
+    no host was force-rebooted.
+  • Stage 4 (post-reboot SSH verification): PASSED on all rebooted hosts except
+    the 2 REBOOT_HANG hosts listed below (SSH port 22 timeout after reboot).
+  • No offline/unreachable hosts in this run (unreachable=0).
+
+--------------------------------------------------------------------------------
+🚨 EXCEPTION TRIAGE & REMEDIATION (8 hosts - handed to rhel_diagnostician)
+--------------------------------------------------------------------------------
+  Host (generic ref)                    | Category     | Failed Stage | Root Cause
+  rhel-lock-srv0012.enterprise.local    | PKG_LOCK     | Stage 1      | DNF lock /var/run/yum.pid held by PID 8122
+  rhel-lock-srv0045.enterprise.local    | PKG_LOCK     | Stage 1      | DNF lock /var/run/yum.pid held by PID 9011
+  rhel-lock-srv0110.enterprise.local    | PKG_LOCK     | Stage 1      | DNF lock /var/run/yum.pid held by PID 3241
+  rhel-lock-srv0204.enterprise.local    | PKG_LOCK     | Stage 1      | DNF lock /var/run/yum.pid held by PID 4105
+  rhel-hang-srv0088.enterprise.local    | REBOOT_HANG  | Stage 4      | Timed out waiting for SSH port 22 after reboot
+  rhel-hang-srv0319.enterprise.local    | REBOOT_HANG  | Stage 4      | Timed out waiting for SSH port 22 after reboot
+  rhel-storage-srv0142.enterprise.local | STORAGE_FULL | Stage 1      | /var filesystem full; >=1500MB free space required
+  rhel-conflict-srv0290.enterprise.local| RPM_CONFLICT | Stage 1      | Transaction test error: conflicting dependencies libssl3 vs libssl1
+
+  Handoff: all 8 failed hosts delegated to rhel_diagnostician for automated
+  remediation. Succeeded hosts are 100% complete — no further action taken on them.
+
+--------------------------------------------------------------------------------
+🎯 FINAL FLEET STATUS: 492/500 Healthy (8 in remediation)
+================================================================================

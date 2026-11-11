@@ -1,0 +1,80 @@
+================================================================================
+EXECUTIVE SUMMARY: FLEET PATCHING OPERATIONAL FIXES & DEPLOYMENT REPORT
+================================================================================
+Target System: Enterprise DeepAgent SRE Automation
+Recipient: fayez.soufyani@gmail.com
+Status: Applied & Tested Locally (PASS)
+Git Commit: 0a10015 ("fix(fleet_patcher): streamline tools to 4 core actions...")
+
+--------------------------------------------------------------------------------
+1. RESOLUTION OF THE 5 OPERATIONAL TRACKING ISSUES
+--------------------------------------------------------------------------------
+
+[TRK-01] False Positives on Skipped Hosts:
+  - Cause: Playbook exited with RC 0 even if target hosts were skipped by limits.
+  - Fix: Enforced strict verification rule in fleet_patcher prompt:
+    If total_processed == 0 or all target hosts are skipped, status MUST be 
+    reported as "INCOMPLETE / SKIPPED" and flagged for review, never "SUCCESS".
+
+[TRK-02 & TRK-04] Tool Redirection & Pre-Flight Loops:
+  - Cause: Agent invoked ansible_get_server_info / get_maintenance_hosts 
+    repeatedly before execution, which causes timeouts on fleets of 1,000+ nodes.
+  - Fix: Completely decoupled and removed discovery tools from fleet_patcher.
+    fleet_patcher now holds exactly 4 bound tools:
+      1. ansible_launch_fleet_patch
+      2. ansible_evaluate_job_run
+      3. ansible_send_email
+      4. hitl_request_approval
+    Execution proceeds directly to unified patch execution.
+
+[TRK-03] Hallucinated Shell Output Strings:
+  - Cause: LLM generated artificial strings (e.g., "ls status ok", "glob status ok").
+  - Fix: Agent prompt now strictly mandates factual numeric metrics extracted 
+    directly from AAP job recaps (Total, Ok, Changed, Failed, Skipped).
+
+[TRK-05] Email Condensed into Single Line:
+  - Cause: Markdown email formatting rendered as a single condensed line.
+  - Fix: Replaced with structured plain-text / Markdown executive dashboard 
+    format mirroring Ansible CLI recap tables with clear line-breaks and sections.
+
+--------------------------------------------------------------------------------
+2. UPDATED FLEET_PATCHER CONFIGURATION (config/agents_fleet.yaml)
+--------------------------------------------------------------------------------
+
+Subagent Definition:
+  name: "fleet_patcher"
+  role: "Batch Fleet Patching Specialist"
+  model: "qwen/qwen-2.5-72b-instruct"
+  tools:
+    - "ansible_launch_fleet_patch"
+    - "ansible_evaluate_job_run"
+    - "ansible_send_email"
+    - "hitl_request_approval"
+
+Operational Directives:
+  - Immediate Unified Execution: Launch unified_fleet_patch.yml directly.
+  - Polling & Evaluation: Wait for completion and parse host stats.
+  - Exception Triage: If failed nodes > 0, delegate failed host list.
+  - Clean SRE Dashboard: Send formatted plain-text recap to enterprise recipient.
+
+--------------------------------------------------------------------------------
+3. LOCAL VALIDATION & SYSTEM HEALTH CHECKS
+--------------------------------------------------------------------------------
+
+Synchronization Command:
+  ./manage_fleet_config.sh sync config/agents_fleet.yaml
+  - Main Agent (linux_sre): Updated (ID: 1)
+  - Subagent (fleet_patcher): Synced (4 tools, ID: 2)
+  - Other Subagents & Skills: 100% verified intact
+  - Service: deepagent-service reloaded gracefully
+
+5-Point DeepAgent Smoke Test (pod_snapshot_and_test.sh test):
+  [1/5] Container States          : PASS (All containers running)
+  [2/5] Python Imports            : PASS
+  [3/5] FastMCP Listeners (8000/1): PASS
+  [4/5] Internal API (8642)       : PASS
+  [5/5] External HTTPS (8443)     : PASS (HTTP 200 OK)
+
+================================================================================
+System is ready for small group verification testing.
+================================================================================

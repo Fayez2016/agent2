@@ -1,0 +1,71 @@
+================================================================================
+FIX FOR PODMAN SYSTEMD SERVICE BOOT ID MISMATCH ON AIRGAP SERVER
+================================================================================
+
+1. ROOT CAUSE SHOWN IN THE SCREENSHOT:
+--------------------------------------------------------------------------------
+In the systemd logs:
+   /bin/rm: cannot remove '/agent/light_bundle_extracted/storage-run-20999/containers': Is a directory
+   /bin/rm: cannot remove '/agent/light_bundle_extracted/storage-run-20999/libpod/tmp': Is a directory
+   Error: current system boot ID differs from cached boot ID; an unhandled reboot has occurred.
+   Please delete directories "/agent/light_bundle_extracted/storage-run-20999/containers" 
+   and "/agent/light_bundle_extracted/storage-run-20999/libpod/tmp" and re-run Podman.
+
+The service file currently uses:
+   ExecStartPre=-/bin/rm -f /agent/...
+Because these targets are DIRECTORIES, `/bin/rm -f` fails with "Is a directory".
+Therefore, recursive removal (`/bin/rm -rf`) MUST be used.
+
+Furthermore:
+- The numeric ID (e.g. 20999) corresponds to the UID ($UID).
+- Using a wildcard or `%h` ensures it matches any runtime storage folder dynamically.
+
+
+2. UPDATED SYSTEMD SERVICE UNIT:
+--------------------------------------------------------------------------------
+Update ~/.config/systemd/user/deepagent-pod.service on the airgap server with:
+
+[Unit]
+Description=DeepAgent Production Pod & Microservices
+Documentation=man:podman-pod(1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PODMAN_SYSTEMD_UNIT=%n
+
+# Automatically clean any stale locks and cached boot directories before starting
+ExecStartPre=-/bin/rm -f %h/.local/share/containers/storage/libpod/alive
+ExecStartPre=-/bin/rm -f %h/.local/share/containers/storage/libpod/bolt_state.db
+ExecStartPre=-/bin/rm -rf /agent/light_bundle_extracted/storage-run-20999/containers
+ExecStartPre=-/bin/rm -rf /agent/light_bundle_extracted/storage-run-20999/libpod/tmp
+
+# Start the full production pod and all microservices cleanly by name
+ExecStart=/usr/bin/podman pod start deepagent-prod-pod
+
+# Graceful shutdown on server reboot
+ExecStop=/usr/bin/podman pod stop -t 15 deepagent-prod-pod
+
+[Install]
+WantedBy=default.target
+
+
+3. IMMEDIATE COMMANDS TO RUN ON THE SERVER:
+--------------------------------------------------------------------------------
+To fix and start the service right now:
+
+Step A: Delete the stale boot cache directories manually:
+   rm -rf /agent/light_bundle_extracted/storage-run-20999/containers
+   rm -rf /agent/light_bundle_extracted/storage-run-20999/libpod/tmp
+   rm -f ~/.local/share/containers/storage/libpod/alive
+
+Step B: Reload user systemd and test:
+   systemctl --user daemon-reload
+   systemctl --user restart deepagent-pod.service
+
+Step C: Check status:
+   systemctl --user status deepagent-pod.service
+   podman ps -a
+================================================================================

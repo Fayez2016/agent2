@@ -1,0 +1,37 @@
+================================================================================
+SSH PREREQUISITES TO MIGRATE TO TEMPORARY WSL UBUNTU (172.31.86.70)
+================================================================================
+
+To allow automated SSH connection and transfer from this machine to the temporary 
+WSL instance (172.31.86.70), 3 prerequisites are required:
+
+1. ENABLE OPENSSH SERVER ON THE TEMPORARY WSL MACHINE:
+--------------------------------------------------------------------------------
+On the temporary WSL Ubuntu machine (172.31.86.70), run:
+   sudo apt update && sudo apt install -y openssh-server
+   sudo service ssh start
+   sudo service ssh status
+
+2. NETWORK ROUTABILITY / REACHABILITY:
+--------------------------------------------------------------------------------
+By default, WSL2 uses an internal Hyper-V virtual NAT switch. If 172.31.86.70 is:
+- Case A: A separate laptop/desktop on the local network (LAN):
+  The IP 172.31.86.70 is likely the internal WSL IP. The Windows host's physical 
+  LAN IP (or port forwarding via Windows PowerShell) is needed:
+  In Windows PowerShell (Admin):
+     netsh interface portproxy add v4tov4 listenport=2222 listenaddress=0.0.0.0 connectport=22 connectaddress=172.31.86.70
+
+- Case B: The same laptop (a second WSL distro):
+  Simply start SSH server on port 22 or 2222 on that distro.
+
+3. CREDENTIALS / SSH KEY AUTHENTICATION:
+--------------------------------------------------------------------------------
+We need:
+- The username on the temporary machine (e.g., 'fayez' or 'ubuntu').
+- The password OR temporary machine's authorized_keys configuration.
+
+Once SSH port 22 (or 2222) responds, the agent will:
+1. Package the migration bundle (PostgreSQL DB, Podman images, codebase).
+2. SCP the bundle directly to the temporary WSL machine.
+3. SSH in, run bootstrap_new_laptop.sh, and execute the 5-point verification test.
+================================================================================

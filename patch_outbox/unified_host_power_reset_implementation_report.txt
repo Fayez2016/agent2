@@ -1,0 +1,92 @@
+================================================================================
+UNIFIED HOST OUT-OF-BAND POWER RESET IMPLEMENTATION & AIRGAP DEPLOYMENT PLAN
+================================================================================
+
+EXECUTIVE SUMMARY:
+------------------
+The Unified Host Power Reset pattern replaces fragmented, vendor-specific tools
+(VMware VM reset, IPMI console power on) with a polymorphic, single-entrypoint
+architecture. 
+
+The AI Agent makes the operational decision:
+  "Host is unresponsive after patching; request approval for 'Unified Host Power Reset'."
+
+The underlying Ansible Automation Platform (AAP) job template executes the
+physical or virtual reset mechanism dynamically:
+  1. VMware vCenter REST API (if host is a Virtual Machine).
+  2. BMC / IPMI / Redfish Chassis Power Cycle (if host is Physical Bare-Metal).
+
+================================================================================
+ARCHITECTURE & WORKFLOW
+================================================================================
+
+1. AGENT & HITL GATE:
+   - Tool Called: `ansible_unified_host_reset(hostlist="<hostname>")`
+   - HITL Action: `Unified Host Power Reset`
+   - Agent Subagents Involved:
+     * `rhel_diagnostician`: Automated recovery for REBOOT_HANG signatures.
+     * `pcs_cluster_specialist` / `ha_cluster_patcher`: Rolling update soft-hang recovery.
+
+2. AAP PLAYBOOK DESIGN:
+   - File: `deepagent_system/ansible_playbooks/unified_host_power_reset.yml`
+   - Task Include: `deepagent_system/ansible_playbooks/inner_unified_reset.yml`
+   - Workflow:
+     Step A: Attempt vCenter REST API query for target VM name.
+             If found -> issue power?action=reset -> mark SUCCESS.
+     Step B: If vCenter returns 404 or host not found:
+             Fall back to BMC chassis power cycle (ipmitool / Redfish) -> mark SUCCESS.
+     Step C: Assert execution success.
+
+================================================================================
+LOCAL TEST & VERIFICATION RESULTS
+================================================================================
+All local tests executed successfully:
+  ✓ Podman snapshot took pre-update backup of running microservices.
+  ✓ 5-point DeepAgent smoke test PASSED (Ports 8000, 8001, 8443, 8642).
+  ✓ FastMCP Tool Registration: `ansible_unified_host_reset` active and verified.
+  ✓ HITL Gate: Successfully auto-approved under autonomous mode & enforced mode.
+  ✓ Execution Simulation: Simulated hard power reset on virtual & physical targets.
+  ✓ Production Commit: Created verified container images in local Podman storage.
+
+================================================================================
+AIRGAP ENVIRONMENT SYNC & DEPLOYMENT INSTRUCTIONS
+================================================================================
+
+To deploy this update to your air-gapped server with ZERO internet access:
+
+STEP 1: Run the 1-Click Self-Contained Deployment Script
+-------------------------------------------------------
+On the air-gapped host, run:
+  bash scripts/deploy_unified_host_reset_airgap.sh
+
+What this script does automatically:
+  1. Takes an automatic safety snapshot of all running containers.
+  2. Unpacks `ansible_mcp_server.py`, `server.py`, playbooks, and `agents_fleet.yaml`.
+  3. Copies updated code directly into `deepagent-ansible-mcp` and `deepagent-sop-mcp`.
+  4. Restarts the MCP microservice containers.
+  5. Syncs declarative YAML configuration to the PostgreSQL database.
+  6. Runs the strict 5-point verification smoke test.
+
+STEP 2: AAP Controller Git Repository Sync
+------------------------------------------
+In your AAP environment Git repository (where AAP pulls its playbooks from):
+  1. Commit and push:
+     - `ansible_playbooks/unified_host_power_reset.yml`
+     - `ansible_playbooks/inner_unified_reset.yml`
+  2. Sync the Project in AAP.
+  3. Create an AAP Job Template:
+     - Name: "Unified Host Power Reset"
+     - Playbook: "unified_host_power_reset.yml"
+     - Prompt on Launch: Extra Variables (enabled)
+
+================================================================================
+FILES DELIVERED & READY IN REPOSITORY:
+================================================================================
+1. `deepagent_system/ansible_playbooks/unified_host_power_reset.yml`
+2. `deepagent_system/ansible_playbooks/inner_unified_reset.yml`
+3. `deepagent_system/ansible_mcp_server.py`
+4. `deepagent_system/sop_mcp_server/server.py`
+5. `config/agents_fleet.yaml`
+6. `AGENTS.md`
+7. `scripts/deploy_unified_host_reset_airgap.sh` (Self-contained airgap updater)
+================================================================================

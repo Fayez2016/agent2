@@ -70,23 +70,23 @@ SOP_CATALOG = {
             {"stage_num": 1, "name": "Batch DNF Package Updates", "tool": "ansible_patch_fleet"},
             {"stage_num": 2, "name": "Batch Managed System Reboot", "tool": "ansible_reboot_fleet"},
             {"stage_num": 3, "name": "Batch SSH Port 22 Verification", "tool": "ansible_check_host_online"},
-            {"stage_num": 4, "name": "Out-of-band Console IPMI Recovery", "tool": "ansible_console_power_on"},
+            {"stage_num": 4, "name": "Out-of-band Unified Power Reset Recovery", "tool": "ansible_unified_host_reset"},
             {"stage_num": 5, "name": "SRE Fleet Report & Email Dispatch", "tool": "ansible_send_email"}
         ]
     },
     "RHEL_CONSOLE_RECOVERY": {
         "sop_id": "RHEL_CONSOLE_RECOVERY",
-        "title": "Out-of-Band IPMI / Console Hardware Power-On Recovery",
+        "title": "Unified Out-of-Band Power Reset Recovery",
         "source": "SOP_RHEL_RECOVERY.md",
         "risk_level": "HIGH",
         "requires_hitl": True,
-        "description": "Hardware console cycling and IPMI power-on for nodes experiencing kernel soft-hangs or ACPI reboot timeouts.",
+        "description": "Unified out-of-band power cycle / hard reset via VMware REST API or BMC/IPMI/Redfish for nodes experiencing kernel soft-hangs or ACPI reboot timeouts.",
         "prerequisites": [
-            "IPMI / iLO / iDRAC interface reachable",
+            "Out-of-band management interface (vCenter or BMC) reachable",
             "Operator authorization obtained"
         ],
         "stages": [
-            {"stage_num": 1, "name": "Hardware Power-On Signal", "tool": "ansible_console_power_on"},
+            {"stage_num": 1, "name": "Unified Hardware Power Reset Signal", "tool": "ansible_unified_host_reset"},
             {"stage_num": 2, "name": "Post-Power Uptime Verification", "tool": "ansible_check_host_online"}
         ]
     }

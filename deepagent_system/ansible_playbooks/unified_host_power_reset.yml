@@ -1,0 +1,23 @@
+---
+- name: Unified Host Out-of-Band Power Reset
+  hosts: localhost
+  gather_facts: false
+  vars:
+    target_hosts: "{{ hostlist | default(hostname | default(vm_name | default(''))) }}"
+    vc_host: "{{ vcenter_host | default(lookup('env', 'VMWARE_HOST') | default('vcenter.enterprise.local')) }}"
+    vc_user: "{{ vcenter_user | default(lookup('env', 'VMWARE_USER') | default('administrator@vsphere.local')) }}"
+    vc_pass: "{{ vcenter_password | default(lookup('env', 'VMWARE_PASSWORD') | default('secret')) }}"
+    bmc_user: "{{ ipmi_user | default('ADMIN') }}"
+    bmc_pass: "{{ ipmi_password | default('ADMIN') }}"
+
+  tasks:
+    - name: Split and Sanitize Target Host List
+      ansible.builtin.set_fact:
+        host_items: "{{ target_hosts.split(',') | map('trim') | reject('equalto', '') | list }}"
+
+    - name: Process Power Reset for Each Target
+      ansible.builtin.include_tasks:
+        file: inner_unified_reset.yml
+      loop: "{{ host_items }}"
+      loop_control:
+        loop_var: current_target

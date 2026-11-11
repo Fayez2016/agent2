@@ -53,7 +53,8 @@ TEMPLATE_MAP = {
     "Console Power On": 128,
     "HA Rolling Update": 129,
     "Get Maintenance Window Hosts": 130,
-    "Unified Fleet Patch": 131
+    "Unified Fleet Patch": 131,
+    "Unified Host Power Reset": 132
 }
 
 jobs = {}
@@ -475,13 +476,13 @@ def get_job_stdout(job_id):
             lines.append(f"{t:30} : ok=2    changed=0    unreachable=0    failed=0")
         return "\n".join(lines)
 
-    # 6. Out-of-Band Console Power On / VMware Reset
-    if template_id in [107, 128]:
-        lines = [f"PLAY [Out-of-Band Console Power On / Hardware Cycle ({len(targets)} Targets)] ***"]
-        lines.append("TASK [Issue Hardware Power-On via IPMI / Out-of-Band Interface] ****************")
+    # 6. Out-of-Band Console Power On / VMware Reset / Unified Reset
+    if template_id in [107, 128, 132]:
+        lines = [f"PLAY [Unified Out-of-Band Power Reset ({len(targets)} Targets)] ***"]
+        lines.append("TASK [Determine and Execute Power Reset via VMware REST or BMC/IPMI] ***********")
         for t in targets:
             CONSOLE_RECOVERED_HOSTS.add(t)
-            lines.append(f"changed: [{t}] => {{ \"msg\": \"Power-on signal issued via IPMI. Hardware rebooted into OS successfully.\", \"status\": \"recovered\" }}")
+            lines.append(f"changed: [{t}] => {{ \"msg\": \"STATUS: SUCCESS. Out-of-band power cycle completed successfully.\", \"status\": \"recovered\" }}")
         lines.append("\nPLAY RECAP *********************************************************************")
         for t in targets:
             lines.append(f"{t:30} : ok=2    changed=1    unreachable=0    failed=0")

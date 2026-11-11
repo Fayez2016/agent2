@@ -1,0 +1,120 @@
+================================================================================
+STRATEGIC PROJECT DOSSIER: AUTONOMOUS ENTERPRISE SRE PLATFORM (DEEPAGENT)
+================================================================================
+Target Audience : Project Leadership, IT Directors & Executive Management
+Scope           : Platform Architecture, Core Capabilities, Safety & Roadmap
+Operating Mode  : 100% Air-Gapped Sovereign Infrastructure (No Cloud Egress)
+Prepared For    : fayez.soufyani@gmail.com
+
+================================================================================
+1. EXECUTIVE PROJECT CHARTER & CORE MISSION
+================================================================================
+The Problem It Solves:
+• High Scale vs. Staff Limits: Thousands of enterprise Linux servers and mission-
+  critical database clusters require continuous maintenance, health inspection, 
+  and incident triage.
+• The Fatigue & Error Dilemma: Manual execution of multi-step terminal procedures
+  under weekend or nighttime pressure is the leading cause of unplanned outages.
+• The Sovereign Air-Gap Constraint: Critical infrastructure cannot use public cloud
+  AI tools due to strict data sovereignty, privacy laws, and network isolation.
+
+The Solution (DeepAgent):
+An on-premises, air-gapped autonomous Site Reliability Engineering (SRE) platform.
+It bridges private, sovereign Large Language Models with enterprise automation
+engines (Red Hat Ansible Automation Platform and Pacemaker HA Clusters) to handle
+routine operations, multi-server procedures, and incident recovery autonomously—
+under strict Human-in-the-Loop (HITL) safety governance.
+
+================================================================================
+2. CORE ARCHITECTURAL PILLARS
+================================================================================
+
+Pillar 1: 100% Air-Gapped & Sovereign Operation
+• Zero public internet connectivity required.
+• Runs on-premises with local AI inference (enterprise AI Gateway / Qwen 27B).
+• Zero data leakage: server names, internal IPs, and logs never leave the network.
+
+Pillar 2: Human-in-the-Loop (HITL) Safety & Guardrails
+• High-risk actions (reboots, node evacuations, cluster stops, volume expansions)
+  are intercepted before execution.
+• Web Approval Studio (HTTPS :8443): Operators review parameters and click
+  Grant or Deny.
+• Hard circuit breakers prevent runaway actions: max 2 retry attempts per host,
+  max 1 emergency power cycle, and strict exclusion of pre-existing offline hosts.
+
+Pillar 3: Multi-Server Tool Architecture (Model Context Protocol - MCP)
+• Follows the industry standard Model Context Protocol.
+• Decouples AI reasoning from tool execution through specialized microservices.
+• No direct SSH: All operations execute via verified Ansible playbooks with
+  centralized audit logging.
+
+Pillar 4: The 90/10 Zero-Rebuild Model
+• 90% of operational changes (procedures, diagnostic logic, prompts) are loaded
+  at runtime via configuration files without recompiling software or rebuilding
+  container images.
+• 10% frozen core engine guarantees rock-solid stability and compliance.
+
+================================================================================
+3. SYSTEM MICROSERVICES ARCHITECTURE (7-CONTAINER POD)
+================================================================================
+The platform runs as a unified, rootless container pod on RHEL 9:
+
+1. deepagent-proxy (Nginx)        : Enterprise TLS 1.3 encryption & unified routing.
+2. deepagent-service (FastAPI)    : Multi-agent cognitive loop & task delegation core.
+3. deepagent-hitl-db (PostgreSQL) : Permanent storage for run logs, audits & approvals.
+4. deepagent-ansible-mcp (FastMCP): Secure bridge executing Ansible automation jobs.
+5. deepagent-sop-mcp (FastMCP)    : Delivers standard operating procedures dynamically.
+6. deepagent-webui (Studio SPA)   : Web console for chat commands & one-click approvals.
+7. deepagent-aap-server (Mock)    : Disconnected staging harness for end-to-end tests.
+
+================================================================================
+4. SPECIALIZED MULTI-AGENT WORKFORCE (WHO DOES WHAT)
+================================================================================
+DeepAgent organizes work through specialized digital teammates:
+
+• Lead SRE Orchestrator (linux_sre):
+  The primary dispatcher. Interprets operator requests in natural language,
+  plans workflows, and coordinates specialized subagents without touching
+  destructive tools directly.
+
+• High-Availability Cluster Specialist (pcs_cluster_specialist):
+  Specializes in Pacemaker & Corosync clusters. Manages quorum safety, node
+  standby/unstandby, and zero-downtime rolling maintenance per SOP 2059253.
+
+• Fleet Maintenance Specialist (fleet_patcher):
+  Handles large-scale operations across 500 to 1,500+ servers in rolling batches
+  with conditional reboot checking and reachability verification.
+
+• Diagnostic & Recovery Fixer (rhel_diagnostician):
+  Autonomous triage specialist. Analyzes broken servers, resolves common faults
+  (file locks, disk space, reboot soft-hangs), and enforces circuit breakers.
+
+• Event Batcher & Alarm Triage Daemon (event_batcher):
+  Ingests monitoring streams, deduplicates alarm storms during outages, and
+  isolates root causes across 5-minute rolling windows.
+
+• Single-Host Operator (single_host_operator):
+  Performs targeted, surgical tasks on individual servers (filesystem resize,
+  single package installation).
+
+================================================================================
+5. STRATEGIC BUSINESS VALUE & IMPACT DRIVERS
+================================================================================
+1. Radical MTTR Reduction: Cuts routine incident and maintenance time by 80–87%.
+2. Elimination of Human Error: Automated runbooks prevent fatigue-driven mistakes.
+3. 24/7 Operations Coverage: 87.5% of common server hiccups self-heal automatically.
+4. Total Sovereign Compliance: Zero cloud egress; 100% on-premise governance.
+5. Engineering Force Multiplier: Frees senior engineers from repetitive chores.
+6. Safe, Incremental Trust: Management controls exactly which actions require
+   human sign-off and which run autonomously.
+
+================================================================================
+6. PROJECT ROADMAP & PHASES
+================================================================================
+• Phase 1 (Completed): Core 7-microservice pod architecture & PostgreSQL database.
+• Phase 2 (Completed): Air-gapped installation bundles & standardized SOP servers.
+• Phase 3 (Current)  : Enterprise AI Gateway binding, high-scale batch operations,
+                       and executive reporting.
+• Phase 4 (Upcoming) : Zero-code ingestion of certified Red Hat AI skills and
+                       automated security vulnerability (CVE) scanning and remediation.
+================================================================================

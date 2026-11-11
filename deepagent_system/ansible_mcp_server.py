@@ -139,6 +139,8 @@ def check_approval(action_name: str) -> Optional[int]:
         names.append("Limited Run Any Command")
     elif action_name in ["Reboot Host", "Reboot Fleet"]:
         names.extend(["Reboot Host", "Reboot Fleet", "Fleet Reboot", "ansible_reboot_host", "ansible_reboot_fleet"])
+    elif action_name in ["Unified Host Power Reset", "Unified Reset", "ansible_unified_host_reset"]:
+        names.extend(["Unified Host Power Reset", "Unified Reset", "ansible_unified_host_reset", "Out-of-Band Power Reset", "Host Power Reset"])
     try:
         cur.execute(
             """SELECT id FROM hitl_requests 
@@ -198,7 +200,8 @@ TEMPLATE_ALIASES = {
     "Get Maintenance Window Hosts": ["Get Maintenance Window Hosts", "get_maintenance_window_hosts", "maintenance_hosts", "get_maintenance_hosts"],
     "Send Email Notification": ["Send Email Notification", "send_email_notification", "send_email"],
     "VMware VM Reset": ["VMware VM Reset", "vmware_vm_reset"],
-    "Unified Fleet Patch": ["Unified Fleet Patch", "unified_fleet_patch", "Unified-Fleet-Patch", "Enterprise Linux Fleet Patching Workflow"]
+    "Unified Fleet Patch": ["Unified Fleet Patch", "Unified Patch Fleet", "unified_patch_fleet", "unified_fleet_patch", "Unified-Fleet-Patch", "Enterprise Linux Fleet Patching Workflow"],
+    "Unified Host Power Reset": ["Unified Host Power Reset", "Unified Host Reset", "unified_host_power_reset", "unified_host_reset", "unified_reset", "Unified Out-of-Band Power Reset"]
 }
 
 def normalize_name(s: str) -> str:
@@ -494,6 +497,14 @@ def ansible_vmware_reset(vm_name: str) -> str:
     Hard reset a VM or list of VMs via VMware API. Accepts a single VM name or comma-separated list."""
     return run_ansible_job_logic("VMware VM Reset", {"vm_name": vm_name, "hostname": vm_name, "hostlist": vm_name}, is_high_risk=True)
 
+@mcp.tool()
+def ansible_unified_host_reset(hostlist: str) -> str:
+    """High-risk maintenance tool requiring human approval gate.
+    Unified out-of-band power cycle / hard reset for unresponsive servers.
+    Accepts a single hostname or comma-separated list of hostnames.
+    Automatically resolves target type and dispatches via VMware REST API (VMs) or BMC/IPMI/Redfish (physical bare-metal)."""
+    return run_ansible_job_logic("Unified Host Power Reset", {"hostlist": hostlist, "hostname": hostlist, "vm_name": hostlist}, is_high_risk=True)
+
 # Standard tools (No HITL required)
 
 @mcp.tool()
@@ -519,7 +530,9 @@ def ansible_pcs_status(hostlist: str) -> str:
 @mcp.tool()
 def ansible_send_email(recipient: str, subject: str, body: str) -> str:
     """Sends an automated email notification via Ansible AAP."""
-    return run_ansible_job_logic("Send Email Notification", {"recipient": recipient, "subject": subject, "body": body})
+    # Ensure escaped newlines are converted to actual newlines
+    clean_body = body.replace("\\n", "\n") if body else ""
+    return run_ansible_job_logic("Send Email Notification", {"recipient": recipient, "subject": subject, "body": clean_body})
 
 @mcp.tool()
 def ansible_pcs_health_check(hostlist: str) -> str:
@@ -625,11 +638,14 @@ def ansible_evaluate_job_run(job_id: int) -> str:
         
         successful_hosts = []
         failed_hosts = set()
+        offline_hosts = set()
         
         if sum_resp.status_code == 200:
             for item in sum_resp.json().get("results", []):
                 h_name = item.get("summary_fields", {}).get("host", {}).get("name", "unknown")
-                if item.get("failed") or item.get("dark"):
+                if item.get("dark"):
+                    offline_hosts.add(h_name)
+                elif item.get("failed"):
                     failed_hosts.add(h_name)
                 else:
                     successful_hosts.append(h_name)
@@ -669,11 +685,14 @@ def ansible_evaluate_job_run(job_id: int) -> str:
                         }
 
         # Compact return dictionary (Zero token bloat)
+        total = len(successful_hosts) + len(failed_hosts) + len(offline_hosts)
         return json.dumps({
             "job_id": job_id,
-            "total_processed": len(successful_hosts) + len(failed_hosts),
+            "total_processed": total,
             "success_count": len(successful_hosts),
             "failed_count": len(failed_hosts),
+            "pre_existing_offline_count": len(offline_hosts),
+            "pre_existing_offline_hosts": list(offline_hosts),
             "failed_hosts_details": failed_details
         })
     except Exception as e:

@@ -1,0 +1,84 @@
+================================================================================
+DIAGNOSTIC & ROOT CAUSE ANALYSIS: FLEET PATCHING TOOLS & EMAIL FORMATTING
+================================================================================
+
+1. EXECUTIVE SUMMARY & VERIFICATION RESULTS
+--------------------------------------------------------------------------------
+• Local Environment: 100% HEALTHY & VERIFIED.
+  - FastMCP container (deepagent-ansible-mcp) exports 34 tools, including
+    ansible_launch_fleet_patch and ansible_evaluate_job_run.
+  - PostgreSQL domain_subagents correctly binds [ansible_launch_fleet_patch,
+    ansible_evaluate_job_run, ansible_send_email, hitl_request_approval] to fleet_patcher.
+  - E2E patching pipeline verified locally: launches unified playbook job (Template 131)
+    and sends notification email (Template 109).
+
+• Why Did It Fail In Your Air-Gapped Environment?
+  The failure captured in your screenshots occurs because of container and database
+  desynchronization between the repository and the running containers:
+
+  Gap 1: Container Source Desynchronization (deepagent-ansible-mcp)
+  ---------------------------------------------------------------
+  The tool ansible_launch_fleet_patch was added in commit 7e4d7a7 inside
+  deepagent_system/ansible_mcp_server.py. In your air-gapped environment, the running
+  container 'deepagent-ansible-mcp' was started from an earlier image where
+  ansible_launch_fleet_patch did NOT exist.
+  When FastMCP starts without this tool, AgentEngine discovers available MCP tools
+  on port 8000, compares them against fleet_patcher's tool_bindings, and silently
+  filters out any tool that FastMCP does not actively expose.
+  As a result, fleet_patcher was launched with ONLY ansible_send_email in its session!
+
+  Gap 2: Database Subagent Tool Bindings Desynchronization
+  -------------------------------------------------------
+  If './manage_fleet_config.sh sync config/agents_fleet.yaml' was not executed inside
+  the airgap environment, the domain_subagents table in PostgreSQL retains the older
+  tool bindings (or misses the new tool definitions).
+
+  Gap 3: Why Did the Root Agent Call ansible_get_server_info?
+  -----------------------------------------------------------
+  Because fleet_patcher reported back that its toolset had no patching tool, the Root Agent
+  attempted fallback discovery per general SRE instincts, triggering ansible_get_server_info
+  against the target inventory group.
+  In commit bbaa673, we updated the Root Agent system prompt to forbid pre-flight discovery
+  and explicitly instruct the model that fleet_patcher owns the full unified toolset.
+
+  Gap 4: Why Was the Email Body Passed as One Line (body: >- vs body: |-)?
+  -----------------------------------------------------------------------
+  When YAML or structured text formatters use the folded scalar indicator (>-), all
+  internal newlines within paragraphs are converted into spaces. Furthermore, standard
+  email clients collapse single newlines into a single line.
+  To guarantee proper rendering:
+  - System prompts now mandate explicit DOUBLE-NEWLINES (\n\n) between every section and bullet.
+  - The email notification playbook (send_email_notification.yml) uses literal formatting.
+
+
+2. AUTOMATED REMEDIATION SCRIPT
+--------------------------------------------------------------------------------
+We have provided a self-contained diagnostic and automated fix script:
+  scripts/audit_airgap_fleet_readiness.sh
+
+HOW TO RUN IN THE AIR-GAPPED ENVIRONMENT:
+Step A: Audit the environment (read-only):
+  bash scripts/audit_airgap_fleet_readiness.sh
+
+  This performs 4 diagnostic gates:
+  1. Probes FastMCP live tools on Port 8000/8443 (checks ansible_launch_fleet_patch).
+  2. Inspects PostgreSQL domain_subagents for fleet_patcher tool bindings.
+  3. Computes MD5 checksums comparing host ansible_mcp_server.py vs container /app/.
+  4. Checks email multi-line formatting compliance.
+
+Step B: 1-Click Automatic Fix (if gaps are detected):
+  bash scripts/audit_airgap_fleet_readiness.sh --fix
+
+  This automatically:
+  1. Copies the updated deepagent_system/ansible_mcp_server.py into deepagent-ansible-mcp.
+  2. Restarts deepagent-ansible-mcp.
+  3. Executes ./manage_fleet_config.sh sync config/agents_fleet.yaml to update PostgreSQL.
+  4. Restarts deepagent-service to reload live tool bindings into the agent session.
+
+
+3. ALTERNATIVE COMPLETE SELF-CONTAINED DEPLOYER
+--------------------------------------------------------------------------------
+If you prefer to deploy the entire certified production package in one go (with pre-update
+container snapshot, 5-point smoke test, and automatic rollback on failure):
+  bash scripts/deploy_fleet_patching_airgap.sh
+================================================================================
