@@ -8,4 +8,9 @@ push_to_github.sh
 logs/
 *.tar.gz
 deepagent-offline-carrier-bundle-*/
+snapshot/*.jpg
+snapshot/*.png
+snapshot/*.html
+patch_outbox/*.eml
+ssh_auth_command.txt
 

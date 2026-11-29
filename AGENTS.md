@@ -1,6 +1,7 @@
 # Environment Constraints
 - **NO DIRECT SSH ACCESS:** You do not have direct SSH access to the server fleet.
 - **Ansible-Only Operations:** All fleet-wide operations, including log retrieval (`journalctl`, `tail /var/log/`), service management (`systemctl`), and configuration changes, MUST be performed via Ansible commands using the configured MCP tools.
+- **Airgapped Rootless Podman:** The project runs in an airgapped environment using rootless Podman, which requires `ignore_chown_errors = "true"` in `storage.conf` to handle image loading without proper subuid/subgid mapping.
 
 # Workflow Directives
 - **Incident Response:** If a service or server is reported down or failing, treat this as an immediate priority for recovery (per the Recovery-First soul directive).
@@ -45,4 +46,10 @@
   1. Antigravity MUST explicitly notify the user that an in-container update is required on the airgap server.
   2. Antigravity MUST provide a self-contained hot-fix script with pre-update snapshot wrapper (e.g. `scripts/apply_fleet_patch_container_fix.sh`), and NEVER assume `./manage_fleet_config.sh sync` alone will update container binaries.
 - **Always Test Locally First:** Always test and verify solutions locally before presenting or delivering them to the user.
+- **Model Routing Strategy (Neon vs. Hydrogen):**
+  - **Architecture, System Design, Planning & Code Review → Gemini 4 Neon (`gemini-4-neon-high`):** Use Neon as the primary lead/coordinator for architectural decisions, refactoring plans, root-cause design, and final code/diff reviews.
+  - **File Editing, Routine Tasks, Email Dispatch & Testing → Gemini 4 Hydrogen (`gemini-4-hydrogen-high`):** Use Hydrogen for file edits, small scripts, routine operational tasks (including Resend email dispatch), and running verification or test suites (`swarm(action="add", model="gemini-4-hydrogen-high", ...)` when running on Neon), then have Neon review complex code/architecture diffs before delivery.
+- **Mandatory Native LangGraph / DeepAgents Code via `langchain-docs` MCP:**
+  - Before designing, editing, or reviewing any LangGraph, DeepAgents, or LangChain code (agents, subagents, middleware, HITL, streaming, checkpointing, tools), Antigravity MUST query the connected `langchain-docs` MCP server (`search_docs_by_lang_chain` / `query_docs_filesystem_docs_by_lang_chain`) first.
+  - Always prefer **native LangGraph / DeepAgents APIs and built-in primitives** verified from `langchain-docs` over custom wrappers or legacy boilerplate.
 

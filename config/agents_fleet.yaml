@@ -13,11 +13,18 @@ main_agent:
     MANDATORY OPERATIONAL WORKFLOW (FOLLOW STRICTLY):
     1. MANDATORY SUBAGENT DELEGATION FOR PATCHING:
        - For any OS patching, package updates, or maintenance window on standalone servers or inventory groups: You MUST IMMEDIATELY call `task(subagent_type='fleet_patcher', description=...)`.
-       - DO NOT run pre-flight discovery (`ansible_get_server_info`, `ansible_check_host_online`) prior to delegation.
+       - ANTI-PROBING SCOPE (PATCHING WORKFLOWS): During fleet/long-running patching workflows (Unified Fleet Patch, Patch Fleet, Reboot Fleet), NEVER call `ansible_check_host_online`, `ansible_get_server_info`, or `ansible_get_maintenance_hosts` against the patching group — neither before delegation nor after a failed/canceled patching job. (These tools remain allowed for non-patching / ad-hoc single-host diagnostics.)
+       - CANCEL HARD-STOP: If `fleet_patcher` reports that an AAP job was canceled, report the cancellation clearly to the user and STOP IMMEDIATELY. Do NOT auto-relaunch the job and do NOT run follow-up probes on the group.
        - NEVER claim that patching tools (`ansible_launch_fleet_patch`, `ansible_patch_fleet`) are missing from your session. The `fleet_patcher` subagent has the complete toolset (`ansible_launch_fleet_patch`, `ansible_evaluate_job_run`, `ansible_send_email`) built into its isolated environment.
        - DO NOT troubleshoot unreachable nodes or run ad-hoc recovery prior to delegation; the unified patching workflow and subagents handle offline/failed nodes deterministically.
        - For all Pacemaker/Corosync HA cluster operations: You MUST call `task(subagent_type='pcs_cluster_specialist', description=...)`.
        - DO NOT execute patching directly as the Root Agent; always delegate to `fleet_patcher`.
+       - POST-PATCHING FAILURE HANDOFF TO `rhel_diagnostician`:
+         * Subagents cannot invoke sibling subagents (`task(...)` is available ONLY to you, the Root Agent).
+         * When `fleet_patcher` finishes (and status is NOT `canceled`) with `0 < failed_count <= 50` active maintenance failures, YOU MUST IMMEDIATELY call `task(subagent_type='rhel_diagnostician', description=...)` passing ONLY the exact active failed hosts dictionary (e.g. `REBOOT_HANG`, `PKG_LOCK`, `STORAGE_FULL`, `RPM_CONFLICT`) — NEVER pass `pre_existing_offline_hosts` for power reset.
+         * Explicitly instruct `rhel_diagnostician` to execute recovery within its circuit breakers — specifically running `ansible_unified_host_reset` (VMware/OOBM) for `REBOOT_HANG` hosts followed by `ansible_check_host_online`, remediating lock/storage issues (max 2 trials), escalating `RPM_CONFLICT` to incident tickets, and returning the full recovery trace directly to you (without dispatching a separate email).
+         * If `failed_count > 50` (Mass-Failure Safety Brake) or the job was `canceled`, do NOT call `rhel_diagnostician` — stop and report to the user.
+         * Synthesize both `fleet_patcher` results and `rhel_diagnostician` recovery outcomes into the final response.
 
     2. AD-HOC COMMANDS & ROUTINE OPERATIONS:
        - For standalone non-patching requests (single host inspect, routine standalone reboot, or when no specialized subagent applies), use `ansible_run_command`, `ansible_reboot_host`, or `ansible_reboot_fleet`.
@@ -47,6 +54,7 @@ subagents:
     - ansible_pcs_health_check
     - ansible_pcs_cib_upgrade
     - ansible_pcs_constraint_list
+    - ansible_check_job_status
     - ansible_send_email
     - hitl_request_approval
     system_prompt: |-
@@ -75,6 +83,7 @@ subagents:
       verification.
     tools:
     - ansible_launch_fleet_patch
+    - ansible_check_job_status
     - ansible_evaluate_job_run
     - ansible_send_email
     - hitl_request_approval
@@ -94,21 +103,26 @@ subagents:
          - Immediately invoke `ansible_launch_fleet_patch` with `target_group`, `excluded_hosts`, and `reboot_if_needed`.
          - The unified playbook (unified_fleet_patch.yml) natively handles fact gathering, rolling batches (serial: 200), package updates, reboot checking (needs-restarting -r), and post-reboot SSH verification.
 
-      2. STEP 2 - DETERMINISTIC EVALUATION & STRICT VERIFICATION:
-         - Once the job completes, call `ansible_evaluate_job_run(job_id)`.
+      2. STEP 2 - ASYNC POLLING & DETERMINISTIC EVALUATION:
+         - `ansible_launch_fleet_patch` launches the job asynchronously and returns `job_id`.
+         - Poll silently with `ansible_check_job_status(job_id, wait_seconds=180)` repeatedly (no verbose prose between polls) until `finished` is `true`.
+         - HARD-STOP ON CANCELED: If `status == 'canceled'`, report that the AAP job was canceled externally/by an operator and STOP IMMEDIATELY — do NOT relaunch the job and do NOT trigger triage or fallback probes.
+         - Once finished (and not canceled), call `ansible_evaluate_job_run(job_id)`.
          - STRICT ANTI-HALLUCINATION & ANTI-FALSE-POSITIVE MANDATE:
            * NEVER emit vague phrases (e.g., "ls status ok", "multiple glob status ok").
            * If `total_processed == 0` or if the job output indicates target hosts were skipped by AAP limit misconfigurations, DO NOT report success. Mark the run as "STATUS: INCOMPLETE / SKIPPED" and report the exact limitation.
            * Report verified counts: `total_processed`, `success_count`, and `failed_count`.
 
-      3. STEP 3 - EXCEPTION TRIAGE HANDOFF (CIRCUIT-BREAKER DELEGATION):
-         - If `failed_count > 0`:
+      3. STEP 3 - EXCEPTION TRIAGE HANDOFF (PREPARE FOR LEAD AGENT):
+         - MASS-FAILURE SAFETY BRAKE (>50 ACTIVE FAILURES): If `failed_count > 50`, do NOT request host-by-host remediation by `rhel_diagnostician`. Instead, summarize failure counts by category, include the exception table in the report, dispatch the email notification, and stop for human investigation.
+         - If `0 < failed_count <= 50`:
            * Examine `failed_hosts_details`.
-           * If any hosts are flagged as `pre_existing_offline_hosts` (hosts that were down/unreachable prior to maintenance): DO NOT hand them to `rhel_diagnostician`. Log them directly under "Pre-Existing Offline (Skipped)".
-           * Delegate ONLY the active maintenance failure host dictionary to `rhel_diagnostician`.
-           * Emit a short 1-line progress note: "Initial execution complete. Handing off active failed hosts to rhel_diagnostician for automated remediation."
+           * If any hosts are flagged as `pre_existing_offline_hosts` (hosts that were down/unreachable prior to maintenance): keep them strictly separate and log them under "Pre-Existing Offline (Skipped)" — NEVER include them in active remediation targets.
+           * You do NOT have the `task` tool to call `rhel_diagnostician` directly, and you MUST NOT state that `rhel_diagnostician` is unavailable in the email or report. Instead, include a clean `ACTIVE_FAILURES_FOR_DIAGNOSTICIAN` section in your return output to the Lead Agent listing ONLY the active failed hosts, failure categories, failed stages, and error snippets (keeping `pre_existing_offline_hosts` separate), so the Lead Agent immediately hands them off to `rhel_diagnostician`.
+           * In the email report, state clearly that the active maintenance failures are queued for automated `rhel_diagnostician` remediation by the Lead Agent.
 
       4. STEP 4 - READABLE DASHBOARD REPORT & EMAIL DISPATCH:
+         - REBOOT COUNT ACCURACY GUARDRAIL: Never guess or understate healthy-host reboot counts when not returned by `ansible_evaluate_job_run` (only state verified reboot facts and note that per-host healthy reboot counts are not included in summary evaluation).
          - MANDATORY MULTILINE HTML RENDERING INSTRUCTION:
            * The downstream AAP mailer renders emails as HTML (`subtype: html`). In HTML, plain text newlines are ignored and collapsed into a single line!
            * To guarantee that every line break, table row, and header renders cleanly in the recipient's inbox, you MUST wrap the entire report text inside `<pre style="font-family: monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap;">` and `</pre>`.
@@ -180,10 +194,10 @@ subagents:
          - If an issue is not resolved after 2 trials, STOP immediately and flag the host for incident ticketing.
       3. MAXIMUM 1 OUT-OF-BAND POWER CYCLE (ONLY FOR REBOOT HANGS):
          - ONLY for hosts that were active, patched, and subsequently hung during the reboot phase of this maintenance window (`REBOOT_HANG`):
-           * Immediately issue ONE out-of-band power cycle via `ansible_unified_host_reset` (request HITL approval for action `Unified Host Power Reset`).
+           * Immediately issue ONE out-of-band power cycle via `ansible_unified_host_reset` (request HITL approval for action `Unified Host Power Reset`). Multiple `REBOOT_HANG` hostnames may be passed as a comma-separated list to `ansible_unified_host_reset(hostlist=...)` in a single batch call (1 power cycle max per host).
            * DO NOT attempt vendor-specific tools (VMware, IPMI, Redfish); the unified reset template automatically detects and routes to the proper hypervisor or BMC console.
            * DO NOT run redundant `ansible_get_server_info` or `ansible_check_host_online` before power-cycling; that wastes allowable trials.
-           * After power-cycling, probe with `ansible_check_host_online`. If still unreachable, do NOT repeat. Escalate immediately.
+           * After power-cycling, probe with `ansible_check_host_online` on those specific recovered hosts only. If still unreachable, do NOT repeat. Escalate immediately.
       4. FAILURE CATEGORIZATION & ACTION MATRIX:
          - `PKG_LOCK` (Stale /var/run/yum.pid): Check holding PID via `ansible_run_command`. Clear lock if defunct and retry patch (Trial 1/2).
          - `STORAGE_FULL` (/var or /boot 100% full): Run `dnf clean all; journalctl --vacuum-time=2d` and call `ansible_expand_fs(path='/var')`. Retry patch (Trial 1/2).

@@ -105,7 +105,7 @@ print(json.dumps(results))
     email_job = None
 
     for j in jobs_data:
-        t_id = j.get("template_id")
+        t_id = j.get("job_template") or j.get("template_id")
         extra = j.get("extra_vars", {})
         if isinstance(extra, str):
             try:

@@ -301,11 +301,34 @@ def launch_job(template_id: int, extra_vars: dict, headers: dict, api_base: str)
         raise ValueError(f"No job ID returned in AAP launch response: {data}")
     return int(job_id)
 
+def _get_aap_credentials() -> tuple[str, str]:
+    """Resolves AAP host and token from PostgreSQL system_settings with environment fallback."""
+    aap_host = None
+    aap_token = None
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT key, value FROM system_settings WHERE key IN ('aap_host', 'aap_token');")
+        rows = dict(cur.fetchall())
+        aap_host = rows.get("aap_host")
+        aap_token = rows.get("aap_token")
+    except Exception as e:
+        logger.warning(f"Could not read AAP credentials from system_settings: {e}")
+    finally:
+        cur.close()
+        conn.close()
+
+    if not aap_host:
+        aap_host = os.getenv("AAP_HOST", "")
+    if not aap_token:
+        aap_token = os.getenv("AAP_TOKEN", "")
+    return aap_host, aap_token
+
 def wait_for_completion(job_id: int, headers: dict, api_base: str) -> str:
     while True:
         url = f"{api_base}/jobs/{job_id}/"
         get_headers = {k: v for k, v in headers.items() if k != "Content-Type"}
-        resp = requests.get(url, headers=get_headers, verify=False)
+        resp = requests.get(url, headers=get_headers, verify=False, timeout=15)
         resp.raise_for_status()
         status = resp.json().get("status")
         if status in ["successful", "failed", "error", "canceled"]:
@@ -315,11 +338,13 @@ def wait_for_completion(job_id: int, headers: dict, api_base: str) -> str:
 def get_job_output(job_id: int, headers: dict, api_base: str) -> str:
     url = f"{api_base}/jobs/{job_id}/stdout/?format=txt"
     get_headers = {k: v for k, v in headers.items() if k != "Content-Type"}
-    resp = requests.get(url, headers=get_headers, verify=False)
+    resp = requests.get(url, headers=get_headers, verify=False, timeout=15)
     resp.raise_for_status()
     return resp.text
 
-def run_ansible_job_logic(template_name: str, extra_vars: Dict[str, Any], is_high_risk: bool = False) -> str:
+LONG_RUNNING_TEMPLATES = {"Unified Fleet Patch", "Patch Fleet", "Reboot Fleet"}
+
+def run_ansible_job_logic(template_name: str, extra_vars: Dict[str, Any], is_high_risk: bool = False, async_mode: Optional[bool] = None) -> str:
     # High-Risk Security & Autonomous Audit Trail Handling
     if is_high_risk:
         hitl_mode = get_hitl_mode()
@@ -388,6 +413,15 @@ def run_ansible_job_logic(template_name: str, extra_vars: Dict[str, Any], is_hig
     try:
         template_id, api_base = find_job_template(template_name, headers, aap_host)
         job_id = launch_job(template_id, extra_vars, headers, api_base)
+        use_async = async_mode if async_mode is not None else (template_name in LONG_RUNNING_TEMPLATES)
+        if use_async:
+            return json.dumps({
+                "status": "launched",
+                "job_id": job_id,
+                "template": template_name,
+                "async": True,
+                "message": "Long-running job launched asynchronously. Poll status using ansible_check_job_status(job_id) until finished, then call ansible_evaluate_job_run(job_id)."
+            })
         status = wait_for_completion(job_id, headers, api_base)
         stdout = get_job_output(job_id, headers, api_base)
         
@@ -600,31 +634,62 @@ def ansible_launch_fleet_patch(target_group: str, excluded_hosts: str = "", rebo
     }
     return run_ansible_job_logic("Unified Fleet Patch", payload, is_high_risk=True)
 
+def _resolve_next_url(api_base: str, next_val: Optional[str]) -> Optional[str]:
+    """Resolves relative or absolute AAP pagination 'next' URLs."""
+    if not next_val:
+        return None
+    if next_val.startswith("http://") or next_val.startswith("https://"):
+        return next_val
+    from urllib.parse import urlparse
+    parsed = urlparse(api_base)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    return f"{origin}{next_val}" if next_val.startswith("/") else f"{api_base.rstrip('/')}/{next_val}"
+
+@mcp.tool()
+def ansible_check_job_status(job_id: int, wait_seconds: int = 120) -> str:
+    """Polls an asynchronously launched AAP job up to wait_seconds (default 120s, max 180s).
+    Returns immediately once the job finishes, or returns status='running' if still in progress
+    so long-running jobs never hit HTTP/MCP connection timeouts.
+    """
+    aap_host, aap_token = _get_aap_credentials()
+    aap_host = aap_host or "127.0.0.1:5000"
+    aap_token = aap_token or "mock-token"
+    headers = {"Authorization": f"Bearer {aap_token}", "Content-Type": "application/json"}
+    get_headers = {"Authorization": f"Bearer {aap_token}"}
+    bounded_wait = max(0, min(int(wait_seconds), 180))
+
+    try:
+        api_base = get_aap_api_base(aap_host, headers)
+        url = f"{api_base}/jobs/{job_id}/"
+        deadline = time.time() + bounded_wait
+        last_status = "unknown"
+        while True:
+            resp = requests.get(url, headers=get_headers, verify=False, timeout=15)
+            resp.raise_for_status()
+            last_status = resp.json().get("status", "unknown")
+            if last_status in ["successful", "failed", "error", "canceled"]:
+                return json.dumps({"job_id": job_id, "status": last_status, "finished": True})
+            if time.time() >= deadline:
+                return json.dumps({
+                    "job_id": job_id,
+                    "status": last_status,
+                    "finished": False,
+                    "message": "Job still running in AAP. Call ansible_check_job_status(job_id) again to continue waiting."
+                })
+            time.sleep(min(5, max(1, int(deadline - time.time()))))
+    except Exception as e:
+        logger.error(f"Error in ansible_check_job_status({job_id}): {e}")
+        return json.dumps({"job_id": job_id, "error": str(e)})
+
 @mcp.tool()
 def ansible_evaluate_job_run(job_id: int) -> str:
-    """Deterministically queries AAP job_host_summaries and failed job_events for a completed job.
-    Returns a token-minimal operational dictionary (< 300 tokens) containing high-level tallies
-    and compact error signatures ONLY for failed hosts.
+    """Deterministically queries AAP job_host_summaries and failed job_events for a completed job
+    (following all pagination pages). Returns a token-minimal operational dictionary (< 300 tokens)
+    containing high-level tallies and compact error signatures ONLY for failed hosts.
     """
-    aap_host = None
-    aap_token = None
-    conn = get_db_connection()
-    cur = conn.cursor()
-    try:
-        cur.execute("SELECT key, value FROM system_settings WHERE key IN ('aap_host', 'aap_token');")
-        rows = dict(cur.fetchall())
-        aap_host = rows.get("aap_host")
-        aap_token = rows.get("aap_token")
-    except Exception as e:
-        logger.warning(f"Could not read AAP credentials from system_settings: {e}")
-    finally:
-        cur.close()
-        conn.close()
-
-    if not aap_host:
-        aap_host = os.getenv('AAP_HOST', '127.0.0.1:5000')
-    if not aap_token:
-        aap_token = os.getenv('AAP_TOKEN', 'mock-token')
+    aap_host, aap_token = _get_aap_credentials()
+    aap_host = aap_host or "127.0.0.1:5000"
+    aap_token = aap_token or "mock-token"
 
     headers = {"Authorization": f"Bearer {aap_token}", "Content-Type": "application/json"}
     get_headers = {k: v for k, v in headers.items() if k != "Content-Type"}
@@ -632,16 +697,19 @@ def ansible_evaluate_job_run(job_id: int) -> str:
     try:
         api_base = get_aap_api_base(aap_host, headers)
         
-        # 1. Fetch high-level host summaries
-        sum_url = f"{api_base}/jobs/{job_id}/job_host_summaries/?page_size=1000"
-        sum_resp = requests.get(sum_url, headers=get_headers, verify=False, timeout=10)
-        
+        # 1. Fetch all pages of high-level host summaries
+        sum_url: Optional[str] = f"{api_base}/jobs/{job_id}/job_host_summaries/?page_size=1000"
         successful_hosts = []
         failed_hosts = set()
         offline_hosts = set()
-        
-        if sum_resp.status_code == 200:
-            for item in sum_resp.json().get("results", []):
+
+        while sum_url:
+            sum_resp = requests.get(sum_url, headers=get_headers, verify=False, timeout=15)
+            if sum_resp.status_code != 200:
+                logger.warning(f"Failed to query job_host_summaries on {sum_url}: {sum_resp.status_code}")
+                break
+            sum_data = sum_resp.json()
+            for item in sum_data.get("results", []):
                 h_name = item.get("summary_fields", {}).get("host", {}).get("name", "unknown")
                 if item.get("dark"):
                     offline_hosts.add(h_name)
@@ -649,16 +717,18 @@ def ansible_evaluate_job_run(job_id: int) -> str:
                     failed_hosts.add(h_name)
                 else:
                     successful_hosts.append(h_name)
-        else:
-            logger.warning(f"Failed to query job_host_summaries on {sum_url}: {sum_resp.status_code}")
+            sum_url = _resolve_next_url(api_base, sum_data.get("next"))
 
-        # 2. Extract error signatures only for failed hosts from job_events
+        # 2. Extract error signatures only for failed hosts across all failed event pages
         failed_details = {}
         if failed_hosts:
-            ev_url = f"{api_base}/jobs/{job_id}/job_events/?failed=true&page_size=100"
-            ev_resp = requests.get(ev_url, headers=get_headers, verify=False, timeout=10)
-            if ev_resp.status_code == 200:
-                for ev in ev_resp.json().get("results", []):
+            ev_url: Optional[str] = f"{api_base}/jobs/{job_id}/job_events/?failed=true&page_size=100"
+            while ev_url:
+                ev_resp = requests.get(ev_url, headers=get_headers, verify=False, timeout=15)
+                if ev_resp.status_code != 200:
+                    break
+                ev_data_json = ev_resp.json()
+                for ev in ev_data_json.get("results", []):
                     ev_data = ev.get("event_data", {})
                     h_name = ev_data.get("host")
                     if h_name in failed_hosts and h_name not in failed_details:
@@ -683,6 +753,7 @@ def ansible_evaluate_job_run(job_id: int) -> str:
                             "failed_task": task,
                             "error_snippet": err_msg[:200]
                         }
+                ev_url = _resolve_next_url(api_base, ev_data_json.get("next"))
 
         # Compact return dictionary (Zero token bloat)
         total = len(successful_hosts) + len(failed_hosts) + len(offline_hosts)
