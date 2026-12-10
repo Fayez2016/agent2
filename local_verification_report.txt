@@ -1,0 +1,67 @@
+================================================================================
+DEEPAGENT LOCAL WORKSTATION VERIFICATION REPORT
+================================================================================
+Status: ALL CHECKS PASSED (OPERATIONAL)
+Execution Environment: Local Rootless Podman Container Architecture
+Workstation State: Successfully Restored from Staging Machine
+================================================================================
+
+1. CONTAINER FLEET & POD STATUS:
+--------------------------------------------------------------------------------
+Pod: deepagent-prod-pod (Active)
+Microservices Verified:
+ - deepagent-hitl-db        : UP (PostgreSQL 15)
+ - deepagent-ansible-mcp    : UP (FastMCP Ansible Execution Engine)
+ - deepagent-sop-mcp        : UP (FastMCP SOP Engine)
+ - deepagent-webui          : UP (HTTP UI Service)
+ - deepagent-proxy          : UP (Nginx SSL/TLS Ingress Reverse Proxy)
+ - deepagent-service        : UP (Core DeepAgent Application Service)
+
+2. AUTOMATED 5-POINT SMOKE TEST:
+--------------------------------------------------------------------------------
+Script Executed: scripts/pod_snapshot_and_test.sh test
+Results:
+ [1/5] Checking container states ................. PASS (All critical containers running)
+ [2/5] Verifying deepagent-service Python imports  PASS (app.agent_engine, app.main)
+ [3/5] Checking FastMCP listeners (Ports 8000/8001) PASS (Listeners responding)
+ [4/5] Checking internal API backend (Port 8642) .. PASS (HTTP 200 OK)
+ [5/5] Checking External HTTPS Endpoint (Port 8443) PASS (HTTP 200 OK)
+Overall Result: PASS - System is completely healthy.
+
+3. FASTMCP MCP TOOLS & ENDPOINT HEALTH:
+--------------------------------------------------------------------------------
+ - Port 8000 (/mcp): Responsive, FastMCP session negotiation verified.
+ - Port 8001 (/mcp): Responsive, FastMCP session negotiation verified.
+ - Internal MCP latency: ansible: 16.0ms, sop: 8.0ms.
+
+4. HTTPS INGRESS GATEWAY (PORT 8443):
+--------------------------------------------------------------------------------
+ - Endpoint: https://localhost:8443/health
+ - Response Code: HTTP/2 200 OK
+ - Payload Status: healthy
+ - Database Status: healthy
+ - LLM Gateway Provider: openrouter (qwen/qwen-2.5-72b-instruct)
+ - MCP Bridges: ansible (healthy), sop (healthy)
+ - Ingress Message: All domain services, FastMCP bridges, and database connections are operational.
+
+5. POSTGRESQL DATABASE INTEGRITY:
+--------------------------------------------------------------------------------
+ - Connection: hitl database (127.0.0.1:5432)
+ - Schema Verification: 11 core tables verified:
+   * api_tokens, collected_events, conversation_messages, conversation_threads
+   * domain_agents, domain_skills, domain_subagents, hitl_requests
+   * mcp_servers, system_settings, users
+ - Query Execution: Verified domain_agents count query executed cleanly.
+
+6. SYSTEMD USER PERSISTENCE & AUTO-START:
+--------------------------------------------------------------------------------
+ - Service Unit: deepagent-pod.service
+ - Unit Status: Loaded (/home/user/.config/systemd/user/deepagent-pod.service)
+ - Unit Preset/State: Enabled (Will automatically start on boot)
+ - User Lingering: Active (Linger=yes) ensuring user systemd services persist across reboots.
+
+================================================================================
+CONCLUSION:
+All core services, database connections, FastMCP bridges, HTTPS ingress, and
+system persistence are verified functional and healthy on this workstation.
+================================================================================

@@ -1,4 +1,5 @@
 import logging
+from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,11 +16,44 @@ from app.api.v1.auth import router as auth_router
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("DeepAgentAPI")
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Initializes SupervisorDaemon and optional AsyncPostgresSaver checkpointer."""
+    from app.supervisor import SupervisorDaemon
+    from app.agent_engine import set_checkpointer
+
+    daemon = SupervisorDaemon.get_instance()
+    await daemon.start()
+    logger.info("✓ SupervisorDaemon initialized and running background health loops.")
+
+    checkpointer_cm = None
+    try:
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+        checkpointer_cm = AsyncPostgresSaver.from_conn_string(settings.effective_db_conn_string)
+        checkpointer = await checkpointer_cm.__aenter__()
+        await checkpointer.setup()
+        set_checkpointer(checkpointer)
+        logger.info("✓ AsyncPostgresSaver checkpointer initialized.")
+    except Exception as exc:
+        logger.warning(f"AsyncPostgresSaver unavailable; continuing without durable graph checkpointer: {exc}")
+        checkpointer_cm = None
+
+    try:
+        yield
+    finally:
+        if checkpointer_cm is not None:
+            try:
+                await checkpointer_cm.__aexit__(None, None, None)
+            except Exception:
+                pass
+
+
 # Initialize FastAPI App with CORS
 app = FastAPI(
     title="LangGraph Deep Agent Service",
     description="Domain-driven Deep Agent Autonomous SRE API with Multi-Server MCP integration.",
-    version="2.0.0"
+    version="2.0.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -38,14 +72,6 @@ app.include_router(threads_router)
 app.include_router(studio_router)
 app.include_router(events_router)
 app.include_router(auth_router)
-
-@app.on_event("startup")
-async def on_startup():
-    """Starts the Multi-MCP Supervisor Daemon on API server startup."""
-    from app.supervisor import SupervisorDaemon
-    daemon = SupervisorDaemon.get_instance()
-    await daemon.start()
-    logger.info("✓ SupervisorDaemon initialized and running background health loops.")
 
 @app.get("/health")
 async def health_check():

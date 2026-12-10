@@ -719,8 +719,19 @@ def ansible_evaluate_job_run(job_id: int) -> str:
                     successful_hosts.append(h_name)
             sum_url = _resolve_next_url(api_base, sum_data.get("next"))
 
-        # 2. Extract error signatures only for failed hosts across all failed event pages
-        failed_details = {}
+        # 2. Extract and group error signatures (zero-loss, job-agnostic)
+        _FAILURE_PATTERNS = (
+            ("PKG_LOCK", ("yum.pid", "dnf.pid", "rpmdb", "lock")),
+            ("STORAGE_FULL", ("no space left", "space", "storage", "/boot", "/var")),
+            ("RPM_CONFLICT", ("conflict", "transaction", "dependency")),
+            ("REPO_NETWORK_FAIL", ("repomd.xml", "mirror", "ssl", "certificate", "curl")),
+            ("CLUSTER_OR_SERVICE", ("pcs", "pacemaker", "corosync", "systemd", "unit failed")),
+            ("AUTH_PERMISSION", ("permission denied", "sudo", "unauthorized")),
+            ("SSH_UNREACHABLE", ("reboot", "port 22", "connection", "unreachable", "timed out")),
+        )
+
+        grouped: Dict[tuple, List[str]] = {}
+        seen_failed: set = set()
         if failed_hosts:
             ev_url: Optional[str] = f"{api_base}/jobs/{job_id}/job_events/?failed=true&page_size=100"
             while ev_url:
@@ -731,31 +742,35 @@ def ansible_evaluate_job_run(job_id: int) -> str:
                 for ev in ev_data_json.get("results", []):
                     ev_data = ev.get("event_data", {})
                     h_name = ev_data.get("host")
-                    if h_name in failed_hosts and h_name not in failed_details:
+                    if h_name in failed_hosts and h_name not in seen_failed:
+                        seen_failed.add(h_name)
                         task = ev_data.get("task", "Unknown Task")
                         res_data = ev_data.get("res", {})
                         err_msg = str(res_data.get("msg") or res_data.get("stderr") or res_data.get("error") or "Execution failure")
-                        
-                        # Categorize for the Fixer subagent
-                        if "reboot" in task.lower() or "port 22" in err_msg.lower() or "connection" in err_msg.lower():
-                            cat = "REBOOT_HANG"
-                        elif "lock" in err_msg.lower() or "yum.pid" in err_msg.lower():
-                            cat = "PKG_LOCK"
-                        elif "space" in err_msg.lower() or "storage" in err_msg.lower():
-                            cat = "STORAGE_FULL"
-                        elif "conflict" in err_msg.lower() or "transaction" in err_msg.lower():
-                            cat = "RPM_CONFLICT"
-                        else:
-                            cat = "GENERAL_PATCH_FAIL"
+                        combined_lower = f"{task} {err_msg}".lower()
 
-                        failed_details[h_name] = {
-                            "category": cat,
-                            "failed_task": task,
-                            "error_snippet": err_msg[:200]
-                        }
+                        cat = "TASK_FAILED"
+                        for cand_cat, patterns in _FAILURE_PATTERNS:
+                            if any(p in combined_lower for p in patterns):
+                                cat = cand_cat
+                                break
+
+                        key = (cat, task, err_msg[:200])
+                        grouped.setdefault(key, []).append(h_name)
                 ev_url = _resolve_next_url(api_base, ev_data_json.get("next"))
 
-        # Compact return dictionary (Zero token bloat)
+        failed_groups = [
+            {
+                "category": cat,
+                "failed_task": task,
+                "error_snippet": snippet,
+                "count": len(hosts),
+                "hosts": sorted(hosts),
+            }
+            for (cat, task, snippet), hosts in sorted(grouped.items(), key=lambda kv: -len(kv[1]))
+        ]
+
+        # Compact return dictionary (Zero token bloat, zero dropped hosts)
         total = len(successful_hosts) + len(failed_hosts) + len(offline_hosts)
         return json.dumps({
             "job_id": job_id,
@@ -763,8 +778,8 @@ def ansible_evaluate_job_run(job_id: int) -> str:
             "success_count": len(successful_hosts),
             "failed_count": len(failed_hosts),
             "pre_existing_offline_count": len(offline_hosts),
-            "pre_existing_offline_hosts": list(offline_hosts),
-            "failed_hosts_details": failed_details
+            "pre_existing_offline_hosts": sorted(offline_hosts),
+            "failed_groups": failed_groups,
         })
     except Exception as e:
         logger.error(f"Error in evaluate_job_run({job_id}): {e}")

@@ -1,0 +1,98 @@
+================================================================================
+DEEPAGENT START-OF-NEXT-WEEK ACTION PLAN (600-HOST SINGLE-SHOT PATCHING)
+================================================================================
+
+1. QUICK CLARIFICATION OF THE TWO ITEMS DISCUSSED
+--------------------------------------------------------------------------------
+A. Why we ban group-level synchronous probes (Action 3):
+   - In the small test, after the patch job was canceled, the main agent ran
+     "Check Host Online" against the entire inventory group.
+   - That tool returns full raw Ansible stdout for every host in the group.
+   - On 6 hosts that output is tiny, but on 600 hosts it dumps 600 servers of
+     raw text into the LLM and causes slowdowns or hangs.
+   - Fix: Tell the main agent NEVER to call Check Host Online or Get Server
+     Info on a whole inventory group (only on 1-2 individual hosts if needed).
+
+B. What "600-at-once tuning" means (Action 4):
+   1) Poll every 180s instead of 120s (wait_seconds=180):
+      During a 1-hour 600-host job, the agent wakes up ~20 times instead of
+      ~30 times, keeping the chat history shorter and LLM responses faster.
+   2) Mass-Failure Safety Brake (Circuit Breaker):
+      If 5-10 hosts fail out of 600, normal triage is fine. If a global issue
+      (repo outage / auth failure) makes 100+ hosts fail at once, you do NOT
+      want the agent trying to fix 100 hosts one by one. The safety brake says:
+      if >15 hosts fail, stop auto-remediation, summarize failure categories,
+      send the report, and wait for human review.
+
+2. START-OF-NEXT-WEEK EXECUTION PLAN (STEP BY STEP)
+--------------------------------------------------------------------------------
+
+STEP 1 -- MCP Tool-Call Traceability Logging (Container Hot-Fix)
+  Goal: See clearly what the agent calls on every run in container logs
+        (NO 25-host truncation cap -- keep 100% of failed/offline hostnames).
+  Changes to prepare, test locally, and deploy via snapshot-wrapped hot-fix:
+    1. Add clear logger.info lines in ansible_mcp_server.py for:
+       - ansible_launch_fleet_patch (template, group, exclusions, job_id)
+       - ansible_check_job_status (job_id, status, finished, elapsed)
+       - ansible_evaluate_job_run (job_id, total, success, failed, offline)
+       - ansible_send_email (recipient, subject, status)
+       So `podman logs deepagent-ansible-mcp` shows an exact timeline per run.
+    2. (No truncation cap) Keep full failed_hosts_details and
+       pre_existing_offline_hosts intact so no failed hostnames are hidden.
+       *Optional later enhancement if needed:* group identical failures by
+       (category, failed_task, error_snippet) -> list ALL affected hostnames
+       once under each unique error (cuts tokens 5x-10x with ZERO dropped
+       hostnames).
+
+STEP 2 -- Agent Prompt Updates (YAML-Only, Synced via manage_fleet_config.sh)
+  Update Root Agent (linux_sre) and fleet_patcher prompts in
+  config/agents_fleet.yaml:
+    1. Cancel Handling: If AAP job status is "canceled", report that the job
+       was canceled and STOP IMMEDIATELY. Never auto-relaunch and never run
+       fallback probes on the group.
+    2. No Group-Level Probes: Forbid the main agent from running
+       ansible_check_host_online or ansible_get_server_info on an inventory
+       group name (even after a failed or canceled job).
+    3. 600-at-Once Polling & Safety Brake: Poll silently with wait_seconds=180
+       and enforce the Mass-Failure Safety Brake (>15 failures -> summarize
+       categories and stop for human review).
+    4. Minor Cleanup (Bundled): Replace placeholder email address in prompts
+       with {recipient_email} so agent config stays aligned with playbook
+       overrides.
+
+STEP 3 -- Re-Run Small-Group Test (With Unintended Host Excluded)
+  1. Open a fresh Web UI chat thread.
+  2. Run Unified Fleet Patch on the test group while explicitly excluding the
+     unintended host via excluded_hosts.
+  3. Verify in `podman logs deepagent-ansible-mcp` that you see the exact
+     trace:
+       ansible_launch_fleet_patch -> ansible_check_job_status ->
+       ansible_evaluate_job_run -> ansible_send_email
+  4. Verify pass criteria:
+     - Excluded host is NOT patched or rebooted.
+     - Zero Check Host Online group probe is executed.
+     - Healthy hosts are reported as an aggregate count only (no per-host
+       kernel table).
+     - No unintended job relaunches occur.
+
+STEP 4 -- Collect Common Failure Patterns (Before Automating Fixes)
+  - During the small/medium trials, record the real failure categories seen in
+    your environment (e.g., DNF locks, /var or /boot space, repo mirror
+    timeouts, reboot hangs, RPM conflicts).
+  - Keep follow-up auto-remediation conservative until common enterprise error
+    signatures are confirmed from real trial runs.
+
+STEP 5 -- Full 600-Host Single-Shot Production Run
+  - Pre-flight check: Confirm AAP Unified Fleet Patch template has Prompt on
+    Launch enabled for extra_vars, hosts/serial variables match MCP payload,
+    and AAP forks are sized for 600 hosts (e.g., 50-100) with rolling
+    batch_size=200 inside the single job.
+  - Open a fresh Web UI chat thread.
+  - Launch all 600 hosts in one group (passing group name + excluded HA/DB
+    nodes + batch_size=200 + reboot_if_needed=true).
+  - Monitor tool trace logs while AAP and DeepAgent handle polling, paginated
+    evaluation, and exception-only reporting end-to-end.
+
+================================================================================
+End of Plan
+================================================================================

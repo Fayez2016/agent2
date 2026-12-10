@@ -1,165 +1,151 @@
-import json
-import logging
+from flask import Flask, request, jsonify
 import random
 import time
-import os
-import smtplib
-import urllib.request
-import urllib.error
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
-from datetime import datetime, timezone
-from flask import Flask, request, jsonify
+import logging
+import sys
+import json
+import re
+from datetime import datetime
 
-# Setup logging
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-logger = logging.getLogger("MockAAPServer")
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('aap_server.log'),
+        logging.StreamHandler(sys.stdout)
+    ]
+)
+logger = logging.getLogger("AAP-Simulation-Engine")
 
 app = Flask(__name__)
 
-# State trackers
-jobs = {}
-job_counter = 1000
+# State tracking for dynamic simulation
 CONSOLE_RECOVERED_HOSTS = set()
 PCS_FIXED_HOSTS = set()
 
-# Resend Email Configuration
-RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "")
-DEFAULT_FROM_EMAIL = os.environ.get("RESEND_FROM_EMAIL", "Deep Agent SRE <onboarding@resend.dev>")
-DEFAULT_RECIPIENT = os.environ.get("NOTIFICATION_EMAIL", "fayez.soufyani@gmail.com")
+TEMPLATE_MAP = {
+    "Limited Run Any Command": 101,
+    "Reboot Host": 102,
+    "Install Package": 103,
+    "Expand Filesystem": 104,
+    "Fix PCS Cluster": 105,
+    "Patch Fleet": 110,
+    "Reboot Fleet": 111,
+    "PCS Pre-Patch Check": 112,
+    "PCS Post-Patch Check": 113,
+    "VMware VM Reset": 107,
+    "PCS Status": 108,
+    "Send Email Notification": 109,
+    "PCS Node Standby": 114,
+    "PCS Node Unstandby": 115,
+    "PCS Cluster Stop": 116,
+    "PCS Cluster Start": 117,
+    "PCS Cluster Disable": 118,
+    "PCS Cluster Enable": 119,
+    "PCS Health Check": 120,
+    "PCS CIB Upgrade": 121,
+    "PCS Maintenance Mode": 122,
+    "PCS Resource Move": 123,
+    "PCS Resource Clear": 124,
+    "PCS Constraint List": 125,
+    "Get Server Info": 126,
+    "Check Host Online": 127,
+    "Console Power On": 128,
+    "HA Rolling Update": 129,
+    "Get Maintenance Window Hosts": 130,
+    "Unified Fleet Patch": 131,
+    "Unified Host Power Reset": 132
+}
+
+jobs = {}
 
 def get_iso_now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.utcnow().isoformat() + "Z"
 
-def extract_host_tokens(raw_str):
-    if not raw_str:
-        return []
-    import re
-    return [t.strip() for t in re.split(r'[\s,;|]+', str(raw_str)) if t.strip()]
-
-def sanitize_email_content(text: str) -> str:
-    """Sanitizes email content to remove internal IPs, company names, and hostnames."""
-    if not text:
-        return ""
-    import re
-    s = re.sub(r'(?i)aramco\.com', 'enterprise.local', text)
-    s = re.sub(r'(?i)aramco', 'enterprise', s)
-    s = re.sub(r'\bps[0-9]{5,7}\b', 'rhel-node01', s)
-    s = re.sub(r'\bcs-popcorn\b', 'node-primary', s)
-    s = re.sub(r'\bsouffm0a\b', 'operator', s)
-    s = re.sub(r'\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b', '10.x.x.x', s)
-    s = re.sub(r'\b172\.(1[6-9]|2[0-9]|3[0-1])\.\d{1,3}\.\d{1,3}\b', '172.x.x.x', s)
-    s = re.sub(r'\b192\.168\.\d{1,3}\.\d{1,3}\b', '192.168.x.x', s)
-    return s
-
-def send_live_gmail_notification(recipient: str, subject: str, body: str) -> bool:
-    """Dispatches a real email notification using Resend API / SMTP."""
-    target_recipient = recipient or DEFAULT_RECIPIENT
-    clean_subject = sanitize_email_content(subject or "[SRE Report] Deep Agent Execution Summary")
-    clean_body = sanitize_email_content(body or "")
-
-    # 1. Try Resend REST API
-    try:
-        url = "https://api.resend.com/emails"
-        payload = {
-            "from": DEFAULT_FROM_EMAIL,
-            "to": [target_recipient],
-            "subject": clean_subject,
-            "text": clean_body
-        }
-        headers = {
-            "Authorization": f"Bearer {RESEND_API_KEY}",
-            "Content-Type": "application/json",
-            "User-Agent": "curl/7.88.1"
-        }
-        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
-        with urllib.request.urlopen(req, timeout=12.0) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            logger.info(f"✅ Notification successfully dispatched to {target_recipient} via Resend API (ID: {data.get('id')})")
-            return True
-    except Exception as e:
-        logger.warning(f"Resend REST API send attempt failed: {e}")
-
-    # 2. Fallback to Resend SMTP
-    try:
-        msg = MIMEMultipart()
-        msg["From"] = DEFAULT_FROM_EMAIL
-        msg["To"] = target_recipient
-        msg["Subject"] = clean_subject
-        msg.attach(MIMEText(clean_body, "plain"))
-
-        with smtplib.SMTP("smtp.resend.com", 587, timeout=12.0) as server:
-            server.starttls()
-            server.login("resend", RESEND_API_KEY)
-            server.send_message(msg)
-            logger.info(f"✅ Notification successfully dispatched to {target_recipient} via Resend SMTP")
-            return True
-    except Exception as e:
-        logger.error(f"❌ Resend SMTP dispatch to {target_recipient} failed: {e}")
-
-    return False
-
-# 10 Clusters Dynamic Registry
-TOPOLOGY_CLUSTERS = [f"ha_cluster{i}" for i in range(1, 11)]
-
-JOB_TEMPLATES = [
-    {"id": 101, "name": "PCS Node Standby"},
-    {"id": 102, "name": "PCS Node Unstandby"},
-    {"id": 103, "name": "PCS Cluster Stop"},
-    {"id": 104, "name": "PCS Cluster Start"},
-    {"id": 105, "name": "Fix PCS Cluster"},
-    {"id": 106, "name": "Expand Filesystem"},
-    {"id": 107, "name": "Console Power On"},
-    {"id": 108, "name": "PCS Status"},
-    {"id": 109, "name": "Send Email Notification"},
-    {"id": 110, "name": "Patch Fleet"},
-    {"id": 111, "name": "Reboot Fleet"},
-    {"id": 112, "name": "PCS Maintenance Mode"},
-    {"id": 113, "name": "PCS Resource Move"},
-    {"id": 114, "name": "PCS Resource Clear"},
-    {"id": 115, "name": "Install Package"},
-    {"id": 116, "name": "PCS Cluster Disable"},
-    {"id": 117, "name": "PCS Cluster Enable"},
-    {"id": 118, "name": "PCS Health Check"},
-    {"id": 119, "name": "Limited Run Any Command"},
-    {"id": 120, "name": "PCS CIB Upgrade"},
-    {"id": 121, "name": "PCS Constraint List"},
-    {"id": 126, "name": "Get Server Info"},
-    {"id": 127, "name": "Check Host Online"},
-    {"id": 128, "name": "VMware VM Reset"},
-    {"id": 129, "name": "Get Maintenance Window Hosts"},
-    {"id": 132, "name": "Unified Host Power Reset"},
-]
-
-@app.route('/api/v2/job_templates', methods=['GET'])
-def get_job_templates():
-    name_filter = request.args.get('name')
-    if name_filter:
-        results = [jt for jt in JOB_TEMPLATES if jt['name'].lower() == name_filter.lower()]
-    else:
-        results = JOB_TEMPLATES
-    return jsonify({"count": len(results), "results": results})
-
-@app.route('/api/v2/job_templates/<int:template_id>/launch/', methods=['POST'])
-def launch_job(template_id):
-    global job_counter
-    job_counter += 1
-    job_id = job_counter
+def extract_host_tokens(raw_input) -> list:
+    """Universally parses any input format (comma-delimited, space-delimited, list, JSON) into distinct host tokens."""
+    if not raw_input:
+        return ["srv-generic-01"]
+    if isinstance(raw_input, list):
+        return [str(x).strip() for x in raw_input if str(x).strip()]
     
-    data = request.get_json(silent=True) or {}
-    extra_vars = data.get("extra_vars", {})
-    if isinstance(extra_vars, str):
-        try:
-            extra_vars = json.loads(extra_vars)
-        except Exception:
-            extra_vars = {}
+    cleaned = str(raw_input).strip()
+    tokens = re.split(r'[,\s]+', cleaned)
+    tokens = [t.strip() for t in tokens if t.strip() and t.lower() not in ["and", "to", "across", "hosts", "clusters", "the"]]
+    return tokens if tokens else ["srv-generic-01"]
 
-    # 1. Reset console recovery if node is rebooted
-    if template_id in [102, 111]: # Managed Reboot
-        raw = extra_vars.get('hostlist') or extra_vars.get('hostname') or ''
+@app.route('/api/v2/ping', methods=['GET'], strict_slashes=False)
+@app.route('/api/v2/ping/', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/ping', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/ping/', methods=['GET'], strict_slashes=False)
+def ping_aap():
+    return jsonify({"status": "ok", "version": "2.4.0"})
+
+@app.route('/api/v2/job_templates', methods=['GET'], strict_slashes=False)
+@app.route('/api/v2/job_templates/', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/job_templates', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/job_templates/', methods=['GET'], strict_slashes=False)
+def get_job_templates():
+    name = request.args.get('name')
+    if name:
+        template_id = TEMPLATE_MAP.get(name, 200)
+        results = [
+            {
+                "id": template_id,
+                "type": "job_template",
+                "url": f"/api/controller/v2/job_templates/{template_id}/",
+                "name": name,
+                "description": f"Dynamic SRE infrastructure simulation for {name}",
+                "job_type": "run",
+                "inventory": 1,
+                "project": 1,
+                "playbook": f"{name.lower().replace(' ', '_')}.yml",
+                "created": "2026-01-01T12:00:00.000000Z",
+                "modified": get_iso_now()
+            }
+        ]
+    else:
+        results = []
+        for t_name, t_id in TEMPLATE_MAP.items():
+            results.append({
+                "id": t_id,
+                "type": "job_template",
+                "url": f"/api/controller/v2/job_templates/{t_id}/",
+                "name": t_name,
+                "description": f"Dynamic SRE infrastructure simulation for {t_name}",
+                "job_type": "run",
+                "inventory": 1,
+                "project": 1,
+                "playbook": f"{t_name.lower().replace(' ', '_')}.yml",
+                "created": "2026-01-01T12:00:00.000000Z",
+                "modified": get_iso_now()
+            })
+    
+    return jsonify({
+        "count": len(results),
+        "next": None,
+        "previous": None,
+        "results": results
+    })
+
+@app.route('/api/v2/job_templates/<int:template_id>/launch/', methods=['POST'], strict_slashes=False)
+@app.route('/api/v2/job_templates/<int:template_id>/launch', methods=['POST'], strict_slashes=False)
+@app.route('/api/controller/v2/job_templates/<int:template_id>/launch/', methods=['POST'], strict_slashes=False)
+@app.route('/api/controller/v2/job_templates/<int:template_id>/launch', methods=['POST'], strict_slashes=False)
+def launch_job(template_id):
+    job_id = random.randint(10000, 99999)
+    extra_vars = {}
+    if request.is_json:
+        data = request.get_json(silent=True)
+        if data:
+            extra_vars = data.get('extra_vars', {})
+    
+    # 1. Record console recovery for target hosts
+    if template_id in [107, 128]: # VMware Reset or Console Power On
+        raw = extra_vars.get('hostlist') or extra_vars.get('hostname') or extra_vars.get('vm_name') or ''
         for h in extract_host_tokens(raw):
-            CONSOLE_RECOVERED_HOSTS.discard(h)
-            logger.info(f"Reboot executed on {h}. Reset console state.")
+            CONSOLE_RECOVERED_HOSTS.add(h)
+            logger.info(f"Console Recovery recorded for host: {h}")
 
     # 2. Record PCS cluster fixes
     if template_id == 105: # Fix PCS Cluster
@@ -168,32 +154,9 @@ def launch_job(template_id):
             PCS_FIXED_HOSTS.add(h)
             logger.info(f"PCS Cluster Fix recorded for host: {h}")
 
-    # 3. Handle Send Email Notification (Dispatch Real Gmail)
-    if template_id == 109:
-        recipient = extra_vars.get('recipient', DEFAULT_RECIPIENT)
-        subj = extra_vars.get('subject', '[SRE Report] Deep Agent Maintenance Completed')
-        body = extra_vars.get('body', 'Deep Agent SRE Maintenance Completed Successfully.')
-        send_live_gmail_notification(recipient, subj, body)
-
-    # Determine initial job status
-    raw_targets = extra_vars.get("hostlist") or extra_vars.get("hostname") or "localhost"
-    targets = extract_host_tokens(raw_targets)
-    job_status = "successful"
-    
-    # If explicit failure or hang or PCS failure
-    if template_id in [101, 102]:
-        if any(any(k in t.lower() for k in ["fail", "lock", "corosync_err", "err"]) and (t not in PCS_FIXED_HOSTS) for t in targets):
-            job_status = "failed"
-    elif template_id == 110: # Patch fleet
-        if any(any(k in t.lower() for k in ["err", "fail", "dnf", "pkg_fail", "cluster3_node1", "ha_cluster3_node1", "rhel-prod-04", "prod-04"]) for t in targets):
-            job_status = "failed"
-    elif template_id == 127: # Check online
-        if any(("hang" in t.lower() or "cluster7_node1" in t.lower() or "ha_cluster7_node1" in t.lower() or "rhel-prod-08" in t.lower() or "prod-08" in t.lower()) and (t not in CONSOLE_RECOVERED_HOSTS) for t in targets):
-            job_status = "failed"
-
     jobs[job_id] = {
         "id": job_id,
-        "status": job_status,
+        "status": "successful",
         "extra_vars": extra_vars,
         "template_id": template_id,
         "start_time": time.time(),
@@ -203,22 +166,25 @@ def launch_job(template_id):
     return jsonify({
         "job": job_id,
         "type": "job",
-        "url": f"/api/v2/jobs/{job_id}/"
+        "url": f"/api/controller/v2/jobs/{job_id}/"
     }), 201
 
-@app.route('/api/v2/jobs/<int:job_id>/', methods=['GET'])
+@app.route('/api/v2/jobs/<int:job_id>/', methods=['GET'], strict_slashes=False)
+@app.route('/api/v2/jobs/<int:job_id>', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/jobs/<int:job_id>/', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/jobs/<int:job_id>', methods=['GET'], strict_slashes=False)
 def get_job_status(job_id):
     job = jobs.get(job_id)
     if not job:
         return jsonify({"detail": "Not found."}), 404
     
     elapsed = time.time() - job["start_time"]
-    current_status = "running" if elapsed < 0.1 else job["status"]
+    current_status = "running" if elapsed < 1.5 else job["status"]
     
     return jsonify({
         "id": job_id,
         "type": "job",
-        "url": f"/api/v2/jobs/{job_id}/",
+        "url": f"/api/controller/v2/jobs/{job_id}/",
         "name": "Dynamic Simulation Job",
         "status": current_status,
         "failed": False,
@@ -228,85 +194,255 @@ def get_job_status(job_id):
         "extra_vars": json.dumps(job["extra_vars"])
     })
 
-@app.route('/api/v2/jobs/<int:job_id>/stdout/', methods=['GET'])
+@app.route('/api/v2/jobs/<int:job_id>/job_host_summaries/', methods=['GET'], strict_slashes=False)
+@app.route('/api/v2/jobs/<int:job_id>/job_host_summaries', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/jobs/<int:job_id>/job_host_summaries/', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/jobs/<int:job_id>/job_host_summaries', methods=['GET'], strict_slashes=False)
+def get_job_host_summaries(job_id):
+    job = jobs.get(job_id)
+    if not job:
+        return jsonify({"detail": "Not found."}), 404
+    
+    extra_vars = job.get("extra_vars", {})
+    raw_targets = extra_vars.get('hostlist') or extra_vars.get('hostname') or extra_vars.get('target_hosts') or extra_vars.get('limit') or ''
+    targets = extract_host_tokens(raw_targets)
+    results = []
+    # If the limit was a group name or contained '2000' / 'group' / 'fleet'
+    if any(k in raw_targets.lower() for k in ['group', 'fleet', 'all', 'prod', 'tier']) and len(targets) <= 2:
+        count = 2000 if "2000" in raw_targets else 500
+        # Generate full simulated host fleet: 1,988 OK, 12 Failures
+        for idx in range(1, count + 1):
+            h_name = f"rhel-node{idx:04d}.enterprise.local"
+            # Simulate 12 realistic failure types across the fleet
+            is_failed = False
+            if idx in [12, 45, 110, 204, 512]: # 5 DNF locks
+                is_failed = True
+                h_name = f"rhel-lock-srv{idx:04d}.enterprise.local"
+            elif idx in [88, 319, 701]: # 3 Soft reboot hangs
+                is_failed = True
+                h_name = f"rhel-hang-srv{idx:04d}.enterprise.local"
+            elif idx in [142, 604]: # 2 Storage full
+                is_failed = True
+                h_name = f"rhel-storage-srv{idx:04d}.enterprise.local"
+            elif idx in [290, 888]: # 2 RPM conflicts
+                is_failed = True
+                h_name = f"rhel-conflict-srv{idx:04d}.enterprise.local"
+
+            results.append({
+                "id": idx,
+                "failed": is_failed,
+                "dark": False,
+                "ok": 4 if not is_failed else 1,
+                "changed": 2 if not is_failed else 0,
+                "summary_fields": {
+                    "host": {"id": idx + 1000, "name": h_name}
+                }
+            })
+    else:
+        for idx, t in enumerate(targets):
+            is_failed = ("err" in t.lower() or "fail" in t.lower() or "lock" in t.lower())
+            results.append({
+                "id": idx + 1,
+                "failed": is_failed,
+                "dark": False,
+                "ok": 3 if not is_failed else 1,
+                "changed": 2 if not is_failed else 0,
+                "summary_fields": {
+                    "host": {"id": idx + 100, "name": t}
+                }
+            })
+
+    return jsonify({
+        "count": len(results),
+        "results": results
+    })
+
+@app.route('/api/v2/jobs/<int:job_id>/job_events/', methods=['GET'], strict_slashes=False)
+@app.route('/api/v2/jobs/<int:job_id>/job_events', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/jobs/<int:job_id>/job_events/', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/jobs/<int:job_id>/job_events', methods=['GET'], strict_slashes=False)
+def get_job_events(job_id):
+    job = jobs.get(job_id)
+    if not job:
+        return jsonify({"detail": "Not found."}), 404
+
+    extra_vars = job.get("extra_vars", {})
+    raw_targets = extra_vars.get('hostlist') or extra_vars.get('hostname') or extra_vars.get('target_hosts') or extra_vars.get('limit') or ''
+    targets = extract_host_tokens(raw_targets)
+
+    results = []
+    # If the limit was a group name or contained '2000' / 'group' / 'fleet'
+    if any(k in raw_targets.lower() for k in ['group', 'fleet', 'all', 'prod', 'tier']) and len(targets) <= 2:
+        failures = [
+            ("rhel-lock-srv0012.enterprise.local", "Stage 1: Apply OS Package Updates", "Failed to acquire DNF lock /var/run/yum.pid held by process PID 8122"),
+            ("rhel-lock-srv0045.enterprise.local", "Stage 1: Apply OS Package Updates", "Failed to acquire DNF lock /var/run/yum.pid held by process PID 9011"),
+            ("rhel-lock-srv0110.enterprise.local", "Stage 1: Apply OS Package Updates", "Failed to acquire DNF lock /var/run/yum.pid held by process PID 3241"),
+            ("rhel-lock-srv0204.enterprise.local", "Stage 1: Apply OS Package Updates", "Failed to acquire DNF lock /var/run/yum.pid held by process PID 4105"),
+            ("rhel-lock-srv0512.enterprise.local", "Stage 1: Apply OS Package Updates", "Failed to acquire DNF lock /var/run/yum.pid held by process PID 7720"),
+            ("rhel-hang-srv0088.enterprise.local", "Stage 4: Post-Reboot SSH Verification", "Timed out waiting for connection on port 22 after reboot"),
+            ("rhel-hang-srv0319.enterprise.local", "Stage 4: Post-Reboot SSH Verification", "Timed out waiting for connection on port 22 after reboot"),
+            ("rhel-hang-srv0701.enterprise.local", "Stage 4: Post-Reboot SSH Verification", "Timed out waiting for connection on port 22 after reboot"),
+            ("rhel-storage-srv0142.enterprise.local", "Stage 1: Apply OS Package Updates", "At least 1500MB more space needed on the /var filesystem"),
+            ("rhel-storage-srv0604.enterprise.local", "Stage 1: Apply OS Package Updates", "At least 2200MB more space needed on the /var filesystem"),
+            ("rhel-conflict-srv0290.enterprise.local", "Stage 1: Apply OS Package Updates", "Transaction test error: Conflicting package dependencies libssl3 vs libssl1"),
+            ("rhel-conflict-srv0888.enterprise.local", "Stage 1: Apply OS Package Updates", "Transaction test error: Conflicting package dependencies kernel-tools-libs"),
+        ]
+        for h, task, msg in failures:
+            results.append({
+                "event": "runner_on_failed",
+                "failed": True,
+                "event_data": {
+                    "host": h,
+                    "task": task,
+                    "res": {"msg": msg, "rc": 1}
+                }
+            })
+    else:
+        for t in targets:
+            if "lock" in t.lower():
+                results.append({
+                    "event": "runner_on_failed",
+                    "failed": True,
+                    "event_data": {
+                        "host": t,
+                        "task": "Stage 1: Apply OS Package Updates",
+                        "res": {
+                            "msg": "Failed to acquire DNF lock /var/run/yum.pid held by process PID 8122",
+                            "rc": 1
+                        }
+                    }
+                })
+            elif "reboot" in t.lower() or "hang" in t.lower():
+                results.append({
+                    "event": "runner_on_failed",
+                    "failed": True,
+                    "event_data": {
+                        "host": t,
+                        "task": "Stage 4: Post-Reboot SSH Verification",
+                        "res": {
+                            "msg": "Timed out waiting for connection on port 22",
+                            "rc": 1
+                        }
+                    }
+                })
+            elif "err" in t.lower() or "fail" in t.lower():
+                results.append({
+                    "event": "runner_on_failed",
+                    "failed": True,
+                    "event_data": {
+                        "host": t,
+                        "task": "Stage 1: Apply OS Package Updates",
+                        "res": {
+                            "msg": "Transaction test error: Conflicting package dependencies",
+                            "rc": 1
+                        }
+                    }
+                })
+
+    return jsonify({
+        "count": len(results),
+        "results": results
+    })
+
+@app.route('/api/v2/jobs/<int:job_id>/stdout/', methods=['GET'], strict_slashes=False)
+@app.route('/api/v2/jobs/<int:job_id>/stdout', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/jobs/<int:job_id>/stdout/', methods=['GET'], strict_slashes=False)
+@app.route('/api/controller/v2/jobs/<int:job_id>/stdout', methods=['GET'], strict_slashes=False)
 def get_job_stdout(job_id):
     job = jobs.get(job_id)
     if not job:
         return "Not found", 404
     
-    extra_vars = job.get("extra_vars", {})
-    raw_targets = extra_vars.get("hostlist") or extra_vars.get("hostname") or "localhost"
+    template_id = job["template_id"]
+    extra_vars = job["extra_vars"]
+    raw_targets = extra_vars.get('hostlist') or extra_vars.get('hostname') or extra_vars.get('target_hosts') or ''
     targets = extract_host_tokens(raw_targets)
-    if not targets:
-        targets = ["localhost"]
 
-    template_id = job.get("template_id")
-
-    # 1. Dynamic 10-Cluster Discovery & Health Check
-    if template_id == 118: # PCS Health Check
-        clusters_to_check = targets if any("ha_cluster" in t or "cluster" in t for t in targets) else TOPOLOGY_CLUSTERS
-        lines = [f"PLAY [10-Cluster Dynamic HA Health Check ({len(clusters_to_check)} Clusters)] **********"]
-        lines.append("TASK [Inspect Corosync Membership, Quorum & STONITH Status] ********************")
-        
-        for c in clusters_to_check:
-            c_clean = c.strip()
-            num_match = "".join(filter(str.isdigit, c_clean))
-            num = num_match if num_match else "1"
-            n1 = f"ha_cluster{num}_node1"
-            n2 = f"ha_cluster{num}_node2"
+    # 1. PCS Cluster Health Check
+    if template_id == 120:
+        lines = [f"PLAY [PCS Cluster Health Check - Dynamic Discovery ({len(targets)} Targets)] *********"]
+        lines.append("TASK [Inspect Pacemaker Quorum, STONITH & Resource Groups] ********************")
+        for t in targets:
+            c_name = t if "cluster" in t else f"cluster-{t}"
+            n1 = f"{t}-node1" if not ("node1" in t or "node2" in t) else t
+            n2 = f"{t}-node2" if not ("node1" in t or "node2" in t) else f"{t}-peer"
+            rg = f"rg_{t}"
             
-            lines.append(
-                f"ok: [{c_clean}] => {{ \"cluster\": \"{c_clean}\", \"quorum\": \"QUORATE\", \"stonith\": \"enabled\", "
-                f"\"nodes\": [\"{n1}\", \"{n2}\"], \"active_members\": [\"{n1}\", \"{n2}\"], \"primary_active_node\": \"{n1}\", \"secondary_node\": \"{n2}\" }}"
-            )
+            # Simulate degraded / warning resource state if explicitly specified or randomized
+            has_failcount = ("fail" in t.lower() or "alert" in t.lower()) and (t not in PCS_FIXED_HOSTS)
+            if has_failcount:
+                lines.append(f"ok: [{t}] => {{")
+                lines.append(f"    \"cluster\": \"{c_name}\",")
+                lines.append(f"    \"members\": [\"{n1}\", \"{n2}\"],")
+                lines.append(f"    \"wave_1_target\": \"{n1}\",")
+                lines.append(f"    \"wave_2_target\": \"{n2}\",")
+                lines.append(f"    \"quorum\": \"QUORATE (2/2 nodes active)\",")
+                lines.append(f"    \"stonith\": \"ENABLED (fence_ipmilan active)\",")
+                lines.append(f"    \"resource_groups\": [\"{rg} -> Degraded (Failcount: 1 on {n1})\"] ,")
+                lines.append(f"    \"health_status\": \"WARNING - Failcount detected\"")
+                lines.append("}")
+            else:
+                lines.append(f"ok: [{t}] => {{")
+                lines.append(f"    \"cluster\": \"{c_name}\",")
+                lines.append(f"    \"members\": [\"{n1}\", \"{n2}\"],")
+                lines.append(f"    \"wave_1_target\": \"{n1}\",")
+                lines.append(f"    \"wave_2_target\": \"{n2}\",")
+                lines.append(f"    \"quorum\": \"QUORATE (Active members: {n1}, {n2})\",")
+                lines.append(f"    \"stonith\": \"ENABLED (fence_ipmilan active)\",")
+                lines.append(f"    \"resource_groups\": [\"{rg} (vip_{t}, fs_{t}, app_{t}) -> active on {n1}\"],")
+                lines.append(f"    \"health_status\": \"PASS\"")
+                lines.append("}")
         lines.append("\nPLAY RECAP *********************************************************************")
-        for c in clusters_to_check:
-            lines.append(f"{c:30} : ok=3    changed=0    unreachable=0    failed=0")
+        lines.append(f"localhost                      : ok={len(targets)}   changed=0    unreachable=0    failed=0")
         return "\n".join(lines)
 
-    # 2. Server Inventory Pre-Inspection
-    if template_id == 126:
-        lines = [f"PLAY [Discover Server Inventory ({len(targets)} Servers)] **********************"]
-        lines.append("TASK [Gather Operating System Architecture, Kernel & Hardware Facts] ***********")
+    # 2. PCS Node Standby
+    if template_id == 114:
+        lines = [f"PLAY [PCS Node Standby - Evacuation ({len(targets)} Nodes)] **********************"]
+        lines.append("TASK [Set Standby State & Trigger Resource Failover] ***************************")
         for t in targets:
-            lines.append(f"ok: [{t}] => {{ \"os\": \"Red Hat Enterprise Linux 9.4\", \"kernel\": \"5.14.0-427.el9.x86_64\", \"arch\": \"x86_64\", \"uptime_sec\": 864000, \"status\": \"healthy\" }}")
+            lines.append(f"changed: [{t}] => {{ \"node\": \"{t}\", \"state\": \"STANDBY\", \"msg\": \"Resources migrated to active peer.\" }}")
         lines.append("\nPLAY RECAP *********************************************************************")
         for t in targets:
             lines.append(f"{t:30} : ok=2    changed=1    unreachable=0    failed=0")
         return "\n".join(lines)
 
-    # 2b. Maintenance Block-Window Dynamic Discovery
-    if template_id == 129:
-        w_tag = extra_vars.get("window_tag") or "window_active"
-        lines = [f"PLAY [Evaluate Dynamic Maintenance Block Window Hosts ({len(targets)} Targets)] *******"]
-        lines.append("TASK [Filter Hosts Eligible for Current Maintenance Block Window] ***************")
+    # 3. Patch Fleet / Unified Fleet Patch (Simulate Clean Updates vs Failures)
+    if template_id in [110, 131]:
+        lines = [f"PLAY [Enterprise Linux Fleet Patching Workflow ({len(targets)} Servers)] ****************"]
+        lines.append("TASK [Stage 1: Apply OS Package Updates] **************************************")
         for t in targets:
-            lines.append(
-                f"ok: [{t}] => {{ \"msg\": \"STATUS: INVENTORY_FILTERED. Host: {t}. Eligible: true. Assigned Window: {w_tag}. OS: Red Hat Enterprise Linux 9.4. Running Kernel: 5.14.0-427.el9.x86_64.\" }}"
-            )
-        lines.append("\nPLAY RECAP *********************************************************************")
-        for t in targets:
-            lines.append(f"{t:30} : ok=2    changed=0    unreachable=0    failed=0")
-        return "\n".join(lines)
-
-    # 3. Patch Fleet (Simulate Clean Updates vs DNF Transaction Failure)
-    if template_id == 110:
-        lines = [f"PLAY [Patch Fleet - DNF Package Updates ({len(targets)} Servers)] ****************"]
-        lines.append("TASK [Apply Security & Enhancement Packages via DNF] ***************************")
-        for t in targets:
-            is_patch_failure = any(k in t.lower() for k in ["err", "fail", "dnf", "pkg_fail", "cluster3_node1", "ha_cluster3_node1", "rhel-prod-04", "prod-04"])
-            if is_patch_failure:
-                lines.append(f"failed: [{t}] => {{ \"stage\": \"Patching\", \"error\": \"DNF Transaction Error: GPG key verification failed or package dependency conflict on {t}.\", \"reboot_required\": false }}")
+            if "lock" in t.lower():
+                lines.append(f"failed: [{t}] => {{ \"stage\": \"Patching\", \"error\": \"Failed to acquire DNF lock /var/run/yum.pid held by process PID 8122\" }}")
+            elif "err" in t.lower() or "fail" in t.lower():
+                lines.append(f"failed: [{t}] => {{ \"stage\": \"Patching\", \"error\": \"DNF Transaction Error: GPG key verification failed or package dependency conflict.\" }}")
             else:
                 pkgs = random.randint(12, 28)
-                lines.append(f"changed: [{t}] => {{ \"packages_updated\": {pkgs}, \"reboot_required\": true, \"status\": \"applied\" }}")
+                lines.append(f"changed: [{t}] => {{ \"packages_updated\": {pkgs}, \"status\": \"applied\" }}")
+        
+        lines.append("\nTASK [Stage 2: Check If Reboot Required] *************************************")
+        for t in targets:
+            rc = 1 if ("reboot" in t.lower() or "hang" in t.lower() or not ("norbt" in t.lower())) else 0
+            lines.append(f"ok: [{t}] => {{ \"rc\": {rc}, \"reboot_required\": {str(rc == 1).lower()} }}")
+
+        lines.append("\nTASK [Stage 3: Rolling Reboot When Required] *********************************")
+        for t in targets:
+            if "hang" in t.lower():
+                lines.append(f"fatal: [{t}] => {{ \"msg\": \"Reboot command timed out after 600s\" }}")
+            else:
+                lines.append(f"changed: [{t}] => {{ \"msg\": \"Reboot completed successfully\" }}")
+
+        lines.append("\nTASK [Stage 4: Post-Reboot SSH Verification] **********************************")
+        for t in targets:
+            if "hang" in t.lower():
+                lines.append(f"fatal: [{t}] => {{ \"msg\": \"Timed out waiting for connection on port 22\" }}")
+            else:
+                lines.append(f"ok: [{t}] => {{ \"port\": 22, \"state\": \"started\" }}")
+
         lines.append("\nPLAY RECAP *********************************************************************")
         for t in targets:
-            is_patch_failure = any(k in t.lower() for k in ["err", "fail", "dnf", "pkg_fail", "cluster3_node1", "ha_cluster3_node1", "rhel-prod-04", "prod-04"])
-            if is_patch_failure:
-                lines.append(f"{t:30} : ok=1    changed=0    unreachable=0    failed=1")
-            else:
-                lines.append(f"{t:30} : ok=3    changed=1    unreachable=0    failed=0")
+            has_fail = ("err" in t.lower() or "fail" in t.lower() or "lock" in t.lower() or "hang" in t.lower())
+            lines.append(f"{t:30} : ok=4    changed=2    unreachable=0    failed={1 if has_fail else 0}")
         return "\n".join(lines)
 
     # 4. Managed Reboot
@@ -327,20 +463,17 @@ def get_job_stdout(job_id):
         lines = [f"PLAY [Check Host Online - TCP Port 22 Verification ({len(targets)} Targets)] ****"]
         lines.append("TASK [Probe SSH Port 22 & Validate OS Uptime] **********************************")
         for t in targets:
-            is_explicit_hang = ("hang" in t.lower() or "cluster7_node1" in t.lower() or "ha_cluster7_node1" in t.lower() or "rhel-prod-08" in t.lower() or "prod-08" in t.lower()) and (t not in CONSOLE_RECOVERED_HOSTS)
-            if is_explicit_hang:
-                lines.append(f"failed: [{t}] => {{ \"online\": false, \"stage\": \"Reboot Verification\", \"error\": \"SSH Port 22 connection timed out (Kernel soft hang detected on {t}).\" }}")
+            # Simulate a soft-hang if host has 'hang' in name AND not yet console recovered
+            is_soft_hang = ("hang" in t.lower()) and (t not in CONSOLE_RECOVERED_HOSTS)
+            if is_soft_hang:
+                lines.append(f"failed: [{t}] => {{ \"online\": false, \"stage\": \"Reboot Verification\", \"error\": \"SSH Port 22 connection timed out (Kernel soft hang detected).\" }}")
             else:
                 method = "Console Recovered (IPMI)" if t in CONSOLE_RECOVERED_HOSTS else "Standard SSH"
                 uptime = f"{random.randint(40, 90)}s"
                 lines.append(f"ok: [{t}] => {{ \"online\": true, \"uptime\": \"{uptime}\", \"boot_method\": \"{method}\" }}")
         lines.append("\nPLAY RECAP *********************************************************************")
         for t in targets:
-            is_hang = ("hang" in t.lower() or "cluster7_node1" in t.lower() or "ha_cluster7_node1" in t.lower() or "rhel-prod-08" in t.lower() or "prod-08" in t.lower()) and (t not in CONSOLE_RECOVERED_HOSTS)
-            if is_hang:
-                lines.append(f"{t:30} : ok=1    changed=0    unreachable=1    failed=1")
-            else:
-                lines.append(f"{t:30} : ok=2    changed=0    unreachable=0    failed=0")
+            lines.append(f"{t:30} : ok=2    changed=0    unreachable=0    failed=0")
         return "\n".join(lines)
 
     # 6. Out-of-Band Console Power On / VMware Reset / Unified Reset
@@ -357,45 +490,25 @@ def get_job_stdout(job_id):
 
     # 7. PCS Cluster Fix / Cleanup
     if template_id == 105:
-        lines = [f"PLAY [Fix PCS Cluster ({len(targets)} Nodes)] ************************************"]
-        lines.append("TASK [Clear PCS Resource Failcounts & Re-enable Fencing] ***********************")
+        lines = [f"PLAY [Fix PCS Cluster Resources ({len(targets)} Targets)] ************************"]
+        lines.append("TASK [Clear Failcounts & Rebalance Resource Groups] *****************************")
         for t in targets:
             PCS_FIXED_HOSTS.add(t)
-            lines.append(f"changed: [{t}] => {{ \"msg\": \"PCS resource failcounts cleared and fencing reintegrated.\", \"status\": \"healthy\" }}")
+            lines.append(f"changed: [{t}] => {{ \"msg\": \"Resource failcounts cleared and constraints rebalanced.\", \"status\": \"cleaned\" }}")
         lines.append("\nPLAY RECAP *********************************************************************")
         for t in targets:
             lines.append(f"{t:30} : ok=2    changed=1    unreachable=0    failed=0")
         return "\n".join(lines)
 
-    # 8. Node Standby / Unstandby (Realistic Real-World Chaos & Edge-Cases)
-    if template_id in [101, 102]:
-        action_str = "Standby" if template_id == 101 else "Unstandby"
-        lines = [f"PLAY [PCS Node {action_str} ({len(targets)} Nodes)] ********************************"]
-        lines.append(f"TASK [Place Nodes in {action_str} State] ****************************************")
-        
-        has_failure = False
+    # 8. PCS Node Unstandby
+    if template_id == 115:
+        lines = [f"PLAY [PCS Node Unstandby - Reintegration ({len(targets)} Nodes)] *****************"]
+        lines.append("TASK [Clear Standby State & Restore Cluster Quorum] *****************************")
         for t in targets:
-            # 1. Deterministic explicit failure keyword
-            is_explicit_pcs_fail = any(k in t.lower() for k in ["fail", "lock", "corosync_err", "err"]) and (t not in PCS_FIXED_HOSTS)
-            # 2. Realistic 20% random transient migration or lockup failure unless already fixed
-            is_stochastic_fail = (random.random() < 0.20) and (t not in PCS_FIXED_HOSTS) and not any(k in t.lower() for k in ["ha_cluster_01", "node1", "node2"]) # Keep baseline UAT deterministic
-
-            if is_explicit_pcs_fail:
-                has_failure = True
-                lines.append(f"failed: [{t}] => {{ \"node\": \"{t}\", \"error\": \"PACEMAKER ERROR: Failed to migrate resource VIP_DB. Resource migration lockup or STONITH fencing delay on {t}.\", \"status\": \"unclean\" }}")
-            elif is_stochastic_fail and template_id == 101:
-                has_failure = True
-                lines.append(f"failed: [{t}] => {{ \"node\": \"{t}\", \"error\": \"COROSYNC WARNING: Standby transition timed out waiting for resource failover. Resource failcount exceeded on {t}. Run resource cleanup.\", \"status\": \"failed\" }}")
-            else:
-                PCS_FIXED_HOSTS.discard(t)
-                lines.append(f"changed: [{t}] => {{ \"node\": \"{t}\", \"state\": \"{action_str.lower()}\", \"resources_migrated\": true }}")
-                
+            lines.append(f"changed: [{t}] => {{ \"node\": \"{t}\", \"state\": \"UNSTANDBY\", \"msg\": \"Node reintegrated into cluster successfully. Quorum balanced.\" }}")
         lines.append("\nPLAY RECAP *********************************************************************")
         for t in targets:
-            if has_failure:
-                lines.append(f"{t:30} : ok=1    changed=0    unreachable=0    failed=1")
-            else:
-                lines.append(f"{t:30} : ok=2    changed=1    unreachable=0    failed=0")
+            lines.append(f"{t:30} : ok=2    changed=1    unreachable=0    failed=0")
         return "\n".join(lines)
 
     # 9. PCS Status Post-Check
@@ -403,18 +516,55 @@ def get_job_stdout(job_id):
         lines = [f"PLAY [PCS Status Post-Check ({len(targets)} Clusters)] **************************"]
         lines.append("TASK [Inspect Final Quorum & Balanced Resource Groups] *************************")
         for t in targets:
-            if any(f in t.lower() for f in ["fail", "split", "lock"]) and not (t in PCS_FIXED_HOSTS):
-                lines.append(f"failed: [{t}] => {{ \"cluster\": \"{t}\", \"quorum\": \"SPLIT-BRAIN / UNQUORATE\", \"error\": \"Corosync partitioned. Node unreachable in ring 0.\" }}")
-            else:
-                lines.append(f"ok: [{t}] => {{ \"cluster\": \"{t}\", \"quorum\": \"QUORATE (All members online)\", \"resource_groups\": \"Healthy & Balanced\" }}")
+            lines.append(f"ok: [{t}] => {{ \"cluster\": \"{t}\", \"quorum\": \"QUORATE (All members online)\", \"resource_groups\": \"Healthy & Balanced\" }}")
         lines.append("\nPLAY RECAP *********************************************************************")
         for t in targets:
             lines.append(f"{t:30} : ok=2    changed=0    unreachable=0    failed=0")
         return "\n".join(lines)
 
-    # 10. Send Email Notification
+    # 10. Get Server Info (Template 126 - Returns Batch Server Telemetry, OOBM & vCenter metadata)
+    if template_id == 126:
+        lines = [f"PLAY [Get Server Info & Telemetry ({len(targets)} Targets)] ********************"]
+        lines.append("TASK [Gather Server Facts, OOBM IP & Hypervisor Metadata] **********************")
+        for t in targets:
+            is_vm = not ("bm" in t.lower() or "bare" in t.lower() or "phys" in t.lower())
+            oobm_ip = f"198.51.100.{random.randint(10, 250)}"
+            vm_name = t if is_vm else "N/A"
+            lines.append(f"ok: [{t}] => {{")
+            lines.append(f"    \"host\": \"{t}\",")
+            lines.append(f"    \"is_virtual\": {str(is_vm).lower()},")
+            lines.append(f"    \"oobm_ip\": \"{oobm_ip}\",")
+            lines.append(f"    \"oobm_protocol\": \"redfish_ilo\",")
+            lines.append(f"    \"vcenter_vm_name\": \"{vm_name}\",")
+            lines.append(f"    \"status\": \"inventory_resolved\"")
+            lines.append("}")
+        lines.append("\nPLAY RECAP *********************************************************************")
+        for t in targets:
+            lines.append(f"{t:30} : ok=2    changed=0    unreachable=0    failed=0")
+        return "\n".join(lines)
+
+    # 10b. Limited Run Any Command (Template 101 - Return realistic stdout)
+    if template_id == 101:
+        cmd = str(extra_vars.get("command") or extra_vars.get("cmd") or "uname -a")
+        sample_out = (
+            "Linux rhel-prod-01.enterprise.local 5.14.0-427.24.1.el9_4.x86_64 #1 SMP PREEMPT_DYNAMIC x86_64 GNU/Linux\\n"
+            "Filesystem             Size  Used Avail Use% Mounted on\\n"
+            "/dev/mapper/rhel-root   50G   18G   32G  36% /\\n"
+            "/dev/mapper/rhel-var    40G   12G   28G  30% /var\\n"
+            "0 loaded units listed."
+        )
+        lines = [f"PLAY [Limited Run Any Command: {cmd}] ******************************************"]
+        for t in targets:
+            lines.append(f"TASK [Execute command on {t}] *********************************************")
+            lines.append(f'ok: [{t}] => {{"changed": false, "rc": 0, "stdout": "{sample_out}"}}')
+        lines.append("PLAY RECAP *********************************************************************")
+        for t in targets:
+            lines.append(f"{t:30} : ok=1    changed=0    unreachable=0    failed=0")
+        return "\n".join(lines)
+
+    # 11. Send Email Notification
     if template_id == 109:
-        recipient = extra_vars.get('recipient', DEFAULT_RECIPIENT)
+        recipient = extra_vars.get('recipient', 'admin@enterprise.local')
         subj = extra_vars.get('subject', '[SRE Report] Maintenance Completed')
         return f"""
 PLAY [Send Email Notification] *************************************************
@@ -426,6 +576,21 @@ ok: [localhost] => {{
 }}
 PLAY RECAP *********************************************************************
 localhost                      : ok=2    changed=1    unreachable=0    failed=0
+"""
+
+    # 11. Get Maintenance Window Hosts
+    if template_id == 130:
+        return """
+PLAY [Discover Maintenance Window Target Hosts] ********************************
+TASK [Filter Inventory by Maintenance Window & Role Tag] **********************
+ok: [localhost] => {
+    "msg": "Maintenance Window Active. Discovered eligible hosts.",
+    "hosts": ["ha_cluster01_node1", "ha_cluster01_node2", "rhel-app-srv01", "rhel-db-srv02"],
+    "window_tag": "PRODUCTION_WAVE_1",
+    "status": "active"
+}
+PLAY RECAP *********************************************************************
+localhost                      : ok=2    changed=0    unreachable=0    failed=0
 """
 
     # Generic Fallback

@@ -16,9 +16,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
-POD_NAME="deepagent-prod-pod"
-REGISTRY="quay.io/souffm0a"
-TAG="latest"
+POD_NAME="${POD_NAME:-deepagent-prod-pod}"
+HTTPS_PORT="${HTTPS_PORT:-9443}"
+DB_VOLUME="${DB_VOLUME:-db-data}"
+SETUP_SYSTEMD="${SETUP_SYSTEMD:-1}"
+REGISTRY="${REGISTRY:-quay.io/souffm0a}"
+TAG="${TAG:-latest}"
 
 echo "================================================================================"
 echo " 🚀 DEEP AGENT RESILIENT OFFLINE INSTALLER (v4 - PURE SELF-CONTAINED)"
@@ -51,7 +54,7 @@ fi
 # ------------------------------------------------------------------------------
 echo -e "\n📥 2/6 Verifying Container Images ..."
 LOADED_COUNT=0
-for img_tar in images/*.tar *.tar; do
+for img_tar in images/*.tar images/*.tar.gz *.tar *.tar.gz; do
     if [ -f "${img_tar}" ]; then
         echo "  ⚡ Loading archive $(basename "${img_tar}") ..."
         podman load -i "${img_tar}" || true
@@ -104,10 +107,8 @@ podman pod rm -f "${POD_NAME}" 2>/dev/null || true
 echo -n "📦 Creating Unified Pod '${POD_NAME}' ... "
 podman pod create \
     --name "${POD_NAME}" \
-    -p 8080:8080 \
-    -p 8443:8443 \
-    -p 8642:8642
-echo "✓ Created with ports 8080, 8443, 8642."
+    -p "${HTTPS_PORT}:9443"
+echo "✓ Created with port ${HTTPS_PORT}->9443 only (8080/8443/8642 closed)."
 
 # ------------------------------------------------------------------------------
 # STEP 5: Staged Microservices Deployment & Database Initialization
@@ -120,9 +121,8 @@ podman run -d --name deepagent-hitl-db --pod "${POD_NAME}" \
     -e POSTGRES_USER=hermes \
     -e POSTGRES_PASSWORD=secret456 \
     -e POSTGRES_DB=hitl \
-    -v db-data:/var/lib/postgresql/data:Z \
-    ${REGISTRY}/deepagent-hitl-db:${TAG} \
-    -c unix_socket_directories=''
+    -v "${DB_VOLUME}:/var/lib/postgresql/data:Z" \
+    ${REGISTRY}/deepagent-hitl-db:${TAG}
 
 # Wait for PostgreSQL engine to accept TCP connections
 echo -n "        Waiting for PostgreSQL engine to start accepting connections "
@@ -198,9 +198,16 @@ echo "  [6/7] Launching deepagent-webui (Console Dashboard) ..."
 podman run -d --name deepagent-webui --pod "${POD_NAME}" \
     ${REGISTRY}/deepagent-hitl-web:${TAG}
 
-# Stage 5.7: Launch Nginx TLS 1.3 Reverse Proxy (Using container pre-baked SSL certs)
-echo "  [7/7] Launching deepagent-proxy (TLS 1.3 Ingress) ..."
+# Stage 5.7: Launch Nginx TLS 1.3 Reverse Proxy (runtime-mounted SSL certs)
+SSL_DIR="${SSL_DIR:-${SCRIPT_DIR}/ssl}"
+if [ ! -f "${SSL_DIR}/server.crt" ] || [ ! -f "${SSL_DIR}/server.key" ]; then
+    echo "  ❌ ERROR: TLS cert/key not found in ${SSL_DIR}."
+    echo "     Place CA-signed server.crt and server.key (chmod 600) in ${SSL_DIR} or set SSL_DIR=..."
+    exit 1
+fi
+echo "  [7/7] Launching deepagent-proxy (TLS 1.3 Ingress on :9443) ..."
 podman run -d --name deepagent-proxy --pod "${POD_NAME}" \
+    -v "${SSL_DIR}:/etc/nginx/ssl:ro,Z" \
     ${REGISTRY}/deepagent-proxy:${TAG}
 
 # ------------------------------------------------------------------------------
@@ -265,25 +272,36 @@ check_service_health() {
     fi
 }
 
-# Run clean checks (Name, Description, Port, Path, is_ssl)
-check_service_health "deepagent-hitl-db"    "TCP 5432 / hitl DB"       5432  ""                    0
-check_service_health "deepagent-aap-server" "TCP 5000 (AAP Simulator)" 5000  "/"                   0
-check_service_health "deepagent-ansible-mcp" "TCP 8000 (Ansible MCP)"  8000  "/mcp"                0
-check_service_health "deepagent-sop-mcp"     "TCP 8001 (SOP MCP)"      8001  "/mcp"                0
-check_service_health "deepagent-service"     "TCP 8642 /v1/supervisor" 8642  "/v1/system/supervisor" 0
-check_service_health "deepagent-webui"       "TCP 3000 (Web Console)"  3000  "/"                   0
-check_service_health "deepagent-proxy"       "HTTPS 8443 / (TLS 1.3)"  8443  "/"                   1
+# Run clean checks via :${HTTPS_PORT} proxy & podman exec (internal ports are not exposed on host)
+check_service_health "deepagent-hitl-db"     "TCP 5432 / hitl DB"              5432          ""                    0
+check_service_health "deepagent-aap-server"  "Pod Container (AAP)"             5000          "/"                   0
+check_service_health "deepagent-ansible-mcp" "HTTPS :${HTTPS_PORT}/mcp/ansible/" "${HTTPS_PORT}" "/mcp/ansible/"       1
+check_service_health "deepagent-sop-mcp"     "HTTPS :${HTTPS_PORT}/mcp/sop/"     "${HTTPS_PORT}" "/mcp/sop/"           1
+check_service_health "deepagent-service"     "HTTPS :${HTTPS_PORT}/v1/supervisor" "${HTTPS_PORT}" "/v1/system/supervisor" 1
+check_service_health "deepagent-webui"       "HTTPS :${HTTPS_PORT}/ (WebUI)"     "${HTTPS_PORT}" "/"                   1
+check_service_health "deepagent-proxy"       "HTTPS :${HTTPS_PORT}/health"       "${HTTPS_PORT}" "/health"             1
 
 echo "================================================================================"
 
 if [ ${HEALTHY_COUNT} -eq ${TOTAL_SERVICES} ]; then
     echo -e "\n🎉 ALL ${TOTAL_SERVICES}/${TOTAL_SERVICES} MICROSERVICES ARE FULLY OPERATIONAL!"
-    echo " 🔒 Secure Web Console : https://127.0.0.1:8443"
-    echo " 🔑 Default Login      : admin / admin123"
-    echo " ⚡ REST API           : https://127.0.0.1:8443/v1/"
-    echo " ⚙️ Ansible MCP Engine : https://127.0.0.1:8443/mcp/ansible/"
-    echo " ⚙️ SOP MCP Engine     : https://127.0.0.1:8443/mcp/sop/"
+    echo " 🔒 Secure Web Console : https://127.0.0.1:${HTTPS_PORT}"
+    echo " ⚡ REST API           : https://127.0.0.1:${HTTPS_PORT}/v1/"
+    echo " ⚙️ Ansible MCP Engine : https://127.0.0.1:${HTTPS_PORT}/mcp/ansible/"
+    echo " ⚙️ SOP MCP Engine     : https://127.0.0.1:${HTTPS_PORT}/mcp/sop/"
 else
     echo -e "\n⚠️ Notice: ${HEALTHY_COUNT}/${TOTAL_SERVICES} services passed. Follow diagnostic output above for details."
+fi
+
+# Optional Rootless Systemd Service & Daily Backup Timer Setup
+if [ "${SETUP_SYSTEMD}" = "1" ]; then
+    if [ -x "${SCRIPT_DIR}/setup_deepagent_systemd.sh" ]; then
+        echo -e "\n⚙️ Configuring rootless systemd pod service..."
+        bash "${SCRIPT_DIR}/setup_deepagent_systemd.sh" || true
+    fi
+    if [ -x "${SCRIPT_DIR}/setup_deepagent_backup_timer.sh" ]; then
+        echo -e "\n⏰ Configuring rootless systemd daily backup timer..."
+        bash "${SCRIPT_DIR}/setup_deepagent_backup_timer.sh" || true
+    fi
 fi
 echo "================================================================================"

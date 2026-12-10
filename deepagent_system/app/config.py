@@ -28,16 +28,17 @@ class DeepAgentSettings(BaseSettings):
     db_pass: str = Field("secret456", description="Database password")
 
     # 3. LLM Inference Engine
-    llm_provider: str = Field("openrouter", description="LLM provider: 'openrouter', 'groq', or 'ollama'")
+    llm_provider: str = Field("custom_openai", description="LLM provider: 'custom_openai', 'openrouter', or 'groq'")
+    custom_openai_api_key: str = Field("", description="Custom OpenAI-compatible API Key")
+    custom_openai_base_url: str = Field("https://api.openai.com/v1", description="Custom OpenAI-compatible Base URL")
+    custom_openai_model: str = Field("Qwen/Qwen3.8-27B", description="Custom OpenAI-compatible Model Tag")
     openrouter_api_key: str = Field("", description="OpenRouter API Key")
     openrouter_base_url: str = Field("https://openrouter.ai/api/v1", description="OpenRouter API Base URL")
     openrouter_model: str = Field("qwen/qwen-2.5-72b-instruct", description="OpenRouter Model Tag")
     groq_api_key: str = Field("", description="Groq API Key")
     groq_base_url: str = Field("https://api.groq.com/openai/v1", description="Groq API Base URL")
     groq_model: str = Field("qwen/qwen3.6-27b", description="Groq Model Tag")
-    ollama_host: str = Field("http://ollama:11434", description="Ollama API base URL")
-    ollama_model: str = Field("qwen2.5:3b", description="Model tag")
-    ollama_temperature: float = Field(0.0, description="Model inference temperature")
+    notification_email: str = Field("sre-alerts@enterprise.local", description="Default notification email")
 
     # 4. Multi-Server MCP Endpoints
     ansible_mcp_url: str = Field("http://ansible-mcp:8000/mcp", description="Ansible FastMCP streamable URL")
@@ -81,8 +82,6 @@ LLM_PROVIDER = settings.llm_provider
 GROQ_API_KEY = settings.groq_api_key
 GROQ_BASE_URL = settings.groq_base_url
 GROQ_MODEL = settings.groq_model
-OLLAMA_HOST = settings.ollama_host
-OLLAMA_MODEL = settings.ollama_model
 MCP_SERVER_URL = settings.mcp_server_url
 ANSIBLE_BACKEND_MODE = settings.ansible_backend_mode
 AAP_HOST = settings.effective_aap_host

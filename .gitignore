@@ -13,4 +13,5 @@ snapshot/*.png
 snapshot/*.html
 patch_outbox/*.eml
 ssh_auth_command.txt
+diagnostics/
 

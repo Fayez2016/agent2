@@ -65,6 +65,8 @@ async def save_mcp_server(req: MCPServerCreateRequest):
             transport=req.transport,
             headers=req.headers
         )
+        from app.agent_engine import invalidate_agent_cache
+        invalidate_agent_cache()
         return {"status": "success", "id": server_id, "name": req.name}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to register MCP server: {e}")
@@ -155,6 +157,8 @@ async def save_agent(req: AgentCreateRequest):
             model_name=req.model_name,
             system_prompt=req.system_prompt
         )
+        from app.agent_engine import invalidate_agent_cache
+        invalidate_agent_cache(req.key_name.strip().lower())
         return {"status": "success", "id": agent_id, "key_name": req.key_name}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save agent: {e}")
@@ -180,6 +184,8 @@ async def update_agent_model(key_name: str, req: AgentModelUpdateRequest):
             model_name=req.model_name.strip(),
             system_prompt=agent["system_prompt"]
         )
+        from app.agent_engine import invalidate_agent_cache
+        invalidate_agent_cache(key_name)
         return {"status": "success", "key_name": key_name, "model_provider": req.model_provider, "model_name": req.model_name}
     except HTTPException:
         raise
@@ -199,6 +205,8 @@ async def save_subagent(req: SubagentCreateRequest):
             tool_bindings=req.tool_bindings or [],
             skills_path=req.skills_path
         )
+        from app.agent_engine import invalidate_agent_cache
+        invalidate_agent_cache()
         return {"status": "success", "id": sub_id, "name": req.name}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save subagent: {e}")

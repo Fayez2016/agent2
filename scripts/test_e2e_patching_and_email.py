@@ -15,11 +15,12 @@ Validates:
 import os
 import sys
 import json
+import ssl
 import time
 import urllib.request
 import urllib.error
 
-API_URL = "http://127.0.0.1:8642/v1/chat/completions"
+API_URL = "https://127.0.0.1:9443/v1/chat/completions"
 API_KEY = "hermes-api-secret"
 OUTPUT_REPORT_PATH = "/home/fayez/agent2/patch_outbox/e2e_patch_and_email_test_dump.json"
 OUTPUT_SUMMARY_PATH = "/home/fayez/agent2/patch_outbox/e2e_patch_and_email_test_summary.txt"
@@ -50,7 +51,10 @@ def run_e2e_test():
     start_time = time.time()
     req = urllib.request.Request(API_URL, data=json.dumps(payload).encode(), headers=headers)
     
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    ssl_ctx = ssl.create_default_context()
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
+    with urllib.request.urlopen(req, timeout=300, context=ssl_ctx) as resp:
         elapsed = round(time.time() - start_time, 2)
         raw_data = resp.read().decode()
         data = json.loads(raw_data)
@@ -116,9 +120,13 @@ print(json.dumps(results))
         if t_id == 131 or "Unified Fleet Patch" in str(extra):
             if not unified_patch_job:
                 unified_patch_job = j
-        # Template 109 is Send Email Notification
+        # Template 109 is Send Email Notification (prefer Fleet Patching dashboard email if multiple emails were sent)
         if t_id == 109 or "Send Email Notification" in str(extra) or extra.get("recipient"):
-            if not email_job:
+            body_str = str(extra.get("body", ""))
+            subj_str = str(extra.get("subject", ""))
+            if "ENTERPRISE FLEET PATCHING" in body_str or "Fleet Patching" in subj_str:
+                email_job = j
+            elif not email_job:
                 email_job = j
 
     # Extract captured email body

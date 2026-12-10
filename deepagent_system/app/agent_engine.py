@@ -1,9 +1,12 @@
 import logging
 from typing import Dict, Any, List, Optional
 from deepagents import create_deep_agent
+from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
+from langchain.agents.middleware import TodoListMiddleware, ToolCallLimitMiddleware
 from langchain_openai import ChatOpenAI
 from app.config import settings
 from app.mcp_client import load_mcp_tools
+from app.middleware import ToolTraceMiddleware
 from app.prompts import (
     load_system_prompt,
     load_ha_patcher_prompt,
@@ -15,8 +18,24 @@ from app.prompts import (
 logger = logging.getLogger("AgentEngine")
 
 _GLOBAL_AGENT = None
+_CHECKPOINTER = None
 
 _COMPILED_AGENTS: Dict[str, Any] = {}
+
+
+def set_checkpointer(checkpointer: Any) -> None:
+    """Sets the shared LangGraph checkpointer (e.g. AsyncPostgresSaver) for compiled agents."""
+    global _CHECKPOINTER
+    _CHECKPOINTER = checkpointer
+
+
+def invalidate_agent_cache(domain_key: Optional[str] = None) -> None:
+    """Clears cached compiled agents so updated prompts, emails, or MCP tools take effect."""
+    global _COMPILED_AGENTS
+    if domain_key:
+        _COMPILED_AGENTS.pop(domain_key, None)
+    else:
+        _COMPILED_AGENTS.clear()
 
 def get_llm_instance(provider: Optional[str] = None, model_name: Optional[str] = None, temperature: float = 0.1):
     """
@@ -54,9 +73,9 @@ def get_llm_instance(provider: Optional[str] = None, model_name: Optional[str] =
         )
     elif eff_provider in ("custom_openai", "openai"):
         import httpx
-        api_key = HitlRepository.get_setting("custom_openai_api_key", "sk-custom-secret")
-        base_url = HitlRepository.get_setting("custom_openai_base_url", "https://api.openai.com/v1")
-        eff_model = model_name or HitlRepository.get_setting("custom_openai_model", "gpt-4o")
+        api_key = HitlRepository.get_setting("custom_openai_api_key", settings.custom_openai_api_key)
+        base_url = HitlRepository.get_setting("custom_openai_base_url", settings.custom_openai_base_url)
+        eff_model = model_name or HitlRepository.get_setting("custom_openai_model", settings.custom_openai_model)
         ssl_verify_setting = HitlRepository.get_setting("ssl_verify", "true").lower() in ("true", "1", "yes")
         ca_cert_path = HitlRepository.get_setting("ca_cert_path", "")
         verify_arg = ca_cert_path if (ca_cert_path and ssl_verify_setting) else ssl_verify_setting
@@ -70,16 +89,8 @@ def get_llm_instance(provider: Optional[str] = None, model_name: Optional[str] =
             http_client=httpx.Client(verify=verify_arg),
             http_async_client=httpx.AsyncClient(verify=verify_arg),
         )
-    else:  # ollama / local
-        host = HitlRepository.get_setting("ollama_host", settings.ollama_host)
-        ollama_v1_url = f"{host}/v1" if not str(host).endswith("/v1") else str(host)
-        eff_model = model_name or HitlRepository.get_setting("ollama_model", settings.ollama_model)
-        return ChatOpenAI(
-            base_url=ollama_v1_url,
-            api_key="ollama",
-            model=eff_model,
-            temperature=settings.ollama_temperature,
-        )
+    else:
+        raise ValueError(f"Unsupported LLM provider '{eff_provider}'. Configure 'custom_openai', 'openrouter', or 'groq'.")
 
 async def get_agent(domain_key: str = "linux_sre", reload: bool = False):
     """
@@ -100,11 +111,7 @@ async def get_agent(domain_key: str = "linux_sre", reload: bool = False):
     model_name = db_agent.get("model_name") if db_agent else None
 
     llm = get_llm_instance(provider=model_provider, model_name=model_name)
-    notification_email = HitlRepository.get_setting("notification_email", "fayez.soufyani@gmail.com")
-
-    # 1. Fetch Agent Record from DB
-    db_agent = AgentRepository.get_agent_by_key(domain_key)
-    domain_scope = db_agent.get("domain_category", "linux") if db_agent else "linux"
+    notification_email = HitlRepository.get_setting("notification_email", settings.notification_email)
 
     # 2. Discover FastMCP Tools bound to this domain scope
     tools = await load_mcp_tools(domain_scope=domain_scope)
@@ -132,13 +139,20 @@ async def get_agent(domain_key: str = "linux_sre", reload: bool = False):
             if "{recipient_email}" in sub_prompt:
                 sub_prompt = sub_prompt.replace("{recipient_email}", notification_email)
 
-            subagent_configs.append({
+            sub_entry: Dict[str, Any] = {
                 "name": sub["name"],
                 "description": sub["description"],
                 "system_prompt": sub_prompt,
                 "tools": sub_tools,
-                "skills": [sub.get("skills_path", "/app/skills/")]
-            })
+                "skills": [sub.get("skills_path", "/app/skills/")],
+                "middleware": [ToolTraceMiddleware(), TodoListMiddleware(), ToolCallLimitMiddleware(run_limit=40)],
+            }
+            if sub.get("model_name"):
+                sub_entry["model"] = get_llm_instance(
+                    provider=sub.get("model_provider") or model_provider,
+                    model_name=sub["model_name"],
+                )
+            subagent_configs.append(sub_entry)
         logger.info(f"Loaded {len(subagent_configs)} subagents dynamically from PostgreSQL for domain agent '{domain_key}'.")
 
     # Fallback to default Linux SRE subagents if first launch on fresh DB
@@ -148,34 +162,39 @@ async def get_agent(domain_key: str = "linux_sre", reload: bool = False):
         diag_tools = [t for t in tools if t.name in ("ansible_get_server_info", "ansible_check_host_online", "ansible_run_command", "ansible_expand_fs", "ansible_console_power_on", "ansible_vmware_reset", "ansible_install_package", "ansible_send_email", "hitl_request_approval")]
         batcher_tools = [t for t in tools if t.name in ("ansible_get_maintenance_hosts", "ansible_get_server_info", "ansible_check_host_online", "ansible_pcs_status", "ansible_expand_fs", "ansible_run_command", "ansible_send_email", "hitl_request_approval")]
 
+        sub_mw = [ToolTraceMiddleware(), TodoListMiddleware(), ToolCallLimitMiddleware(run_limit=40)]
         subagent_configs = [
             {
                 "name": "pcs_cluster_specialist",
                 "description": "Specialized subagent for Red Hat HA Pacemaker/Corosync cluster maintenance, quorum preservation, node standby/unstandby, and SOP 2059253 HA rolling updates.",
                 "system_prompt": load_ha_patcher_prompt(recipient_email=notification_email),
                 "tools": pcs_tools,
-                "skills": ["/app/skills/"]
+                "skills": ["/app/skills/"],
+                "middleware": sub_mw,
             },
             {
                 "name": "fleet_patcher",
                 "description": "Specialized subagent for enterprise fleet package updates, DNF security patching, managed reboots, and post-reboot verification.",
                 "system_prompt": load_fleet_patcher_prompt(recipient_email=notification_email),
                 "tools": fleet_tools,
-                "skills": ["/app/skills/"]
+                "skills": ["/app/skills/"],
+                "middleware": sub_mw,
             },
             {
                 "name": "rhel_diagnostician",
                 "description": "Specialized subagent for host telemetry, log inspection (journalctl), storage expansion (/var), out-of-band IPMI recovery, and ad-hoc troubleshooting commands.",
                 "system_prompt": load_diagnostics_prompt(),
                 "tools": diag_tools,
-                "skills": ["/app/skills/"]
+                "skills": ["/app/skills/"],
+                "middleware": sub_mw,
             },
             {
                 "name": "event_batcher",
                 "description": "Autonomous event batching, alarm deduplication, and initial triage subagent. Ingests monitoring alarms, verifies reachability, expands storage, and dispatches remediations.",
                 "system_prompt": "You are the Autonomous Event Batcher & Alarm Triage Daemon. You analyze incoming monitoring events, deduplicate alarm storms over 5-minute rolling windows, execute automated non-disruptive triage (ansible_get_server_info, ansible_expand_fs, ansible_check_host_online), and delegate complex remediations to specialized subagents. Always summarize results via ansible_send_email.",
                 "tools": batcher_tools,
-                "skills": ["/app/skills/"]
+                "skills": ["/app/skills/"],
+                "middleware": sub_mw,
             }
         ]
 
@@ -194,12 +213,19 @@ async def get_agent(domain_key: str = "linux_sre", reload: bool = False):
     )]
 
     logger.info(f"Compiling Deep Agent harness for domain '{domain_key}'...")
+    skills_backend = CompositeBackend(
+        default=StateBackend(),
+        routes={"/app/skills/": FilesystemBackend(root_dir="/app/skills", virtual_mode=True)},
+    )
     agent = create_deep_agent(
         model=llm,
         tools=root_tools,
         system_prompt=system_prompt,
         skills=["/app/skills/"],
-        subagents=subagent_configs
+        backend=skills_backend,
+        subagents=subagent_configs,
+        middleware=[ToolTraceMiddleware(), TodoListMiddleware(), ToolCallLimitMiddleware(run_limit=40)],
+        checkpointer=_CHECKPOINTER,
     )
 
     _COMPILED_AGENTS[domain_key] = agent

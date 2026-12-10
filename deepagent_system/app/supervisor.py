@@ -15,7 +15,7 @@ class SupervisorDaemon:
     Periodically checks the health of:
     1. PostgreSQL Database Pool
     2. All Registered Domain FastMCP Servers (Ansible, SOP, WinRM, vSphere, etc.)
-    3. LLM Gateway (Ollama, OpenRouter, Groq)
+    3. LLM Gateway (Custom OpenAI / vLLM, OpenRouter, Groq)
     """
 
     _instance = None
@@ -79,7 +79,7 @@ class SupervisorDaemon:
             "llm_gateway": {
                 "status": "healthy" if llm_healthy else "degraded",
                 "provider": settings.llm_provider,
-                "model": settings.ollama_model if settings.llm_provider == "ollama" else settings.openrouter_model
+                "model": settings.custom_openai_model if settings.llm_provider in ("custom_openai", "openai") else (settings.groq_model if settings.llm_provider == "groq" else settings.openrouter_model)
             },
             "mcp_servers": mcp_results,
             "summary": "All domain services, FastMCP bridges, and database connections are operational." if is_all_healthy else "One or more FastMCP endpoints or services are degraded/unreachable."
@@ -97,14 +97,36 @@ class SupervisorDaemon:
             return False
 
     async def _check_llm(self) -> bool:
-        if settings.llm_provider == "ollama":
-            try:
-                async with httpx.AsyncClient(timeout=3.0) as client:
-                    resp = await client.get(f"{settings.ollama_host}/api/tags")
-                    return resp.status_code == 200
-            except Exception:
-                return False
-        return True
+        from app.infrastructure.db.hitl_repository import HitlRepository
+
+        provider = HitlRepository.get_setting("llm_default_provider", settings.llm_provider).lower()
+        if provider == "openrouter":
+            base_url = HitlRepository.get_setting("openrouter_base_url", settings.openrouter_base_url)
+            api_key = HitlRepository.get_setting("openrouter_api_key", settings.openrouter_api_key)
+            verify_arg: Any = True
+        elif provider == "groq":
+            base_url = HitlRepository.get_setting("groq_base_url", settings.groq_base_url)
+            api_key = HitlRepository.get_setting("groq_api_key", settings.groq_api_key)
+            verify_arg = True
+        elif provider in ("custom_openai", "openai"):
+            base_url = HitlRepository.get_setting("custom_openai_base_url", settings.custom_openai_base_url)
+            api_key = HitlRepository.get_setting("custom_openai_api_key", settings.custom_openai_api_key)
+            ssl_verify = HitlRepository.get_setting("ssl_verify", "true").lower() in ("true", "1", "yes")
+            ca_cert_path = HitlRepository.get_setting("ca_cert_path", "")
+            verify_arg = ca_cert_path if (ca_cert_path and ssl_verify) else ssl_verify
+        else:
+            logger.warning(f"Supervisor LLM health probe: unsupported provider '{provider}'")
+            return False
+
+        probe_url = f"{base_url.rstrip('/')}/models"
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        try:
+            async with httpx.AsyncClient(timeout=5.0, verify=verify_arg) as client:
+                resp = await client.get(probe_url, headers=headers)
+                return resp.status_code < 500
+        except Exception as e:
+            logger.warning(f"Supervisor LLM health probe failed on {probe_url}: {e}")
+            return False
 
     async def _check_mcp_servers(self) -> Dict[str, Dict[str, Any]]:
         results = {}

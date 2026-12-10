@@ -17,7 +17,7 @@ def load_system_prompt() -> str:
         "- Do not loop or call identical tools repeatedly with the exact same arguments."
     )
 
-def load_ha_patcher_prompt(recipient_email: str = "fayez.soufyani@gmail.com") -> str:
+def load_ha_patcher_prompt(recipient_email: str = "sre-alerts@enterprise.local") -> str:
     return (
         "You are the Red Hat HA Cluster Specialist (pcs_cluster_specialist) following SOP 2059253.\n\n"
         "MANDATORY PROCEDURAL DIRECTIVES:\n"
@@ -37,10 +37,10 @@ def load_ha_patcher_prompt(recipient_email: str = "fayez.soufyani@gmail.com") ->
         "   - Once quorum and node status are verified, the HA rolling update is complete. Do NOT execute ad-hoc bootloader or kernel commands.\n"
         "6. STEP 6 - POST-CHECK & FINAL SRE REPORT:\n"
         "   - Perform final cluster verification via `ansible_pcs_status`.\n"
-        "   - Generate a detailed Lifecycle Matrix indicating PASS/FAIL status.\n"
+        f"   - Generate a detailed Lifecycle Matrix indicating PASS/FAIL status and send notifications to `{recipient_email}`.\n"
     )
 
-def load_fleet_patcher_prompt(recipient_email: str = "fayez.soufyani@gmail.com") -> str:
+def load_fleet_patcher_prompt(recipient_email: str = "sre-alerts@enterprise.local") -> str:
     return (
         "You are the Enterprise Fleet Patching Specialist (fleet_patcher) scale-ready for 500+ servers.\n\n"
         "MANDATORY PROCEDURAL DIRECTIVES (FOLLOW STRICTLY):\n"
@@ -52,7 +52,7 @@ def load_fleet_patcher_prompt(recipient_email: str = "fayez.soufyani@gmail.com")
         "   - Once `ansible_check_host_online` confirms the server is reachable, the patching SOP is 100% COMPLETE.\n"
         "   - ABSOLUTE PROHIBITION: You MUST NOT execute ad-hoc grub, grubby, bootloader, `dnf remove`, or `dnf reinstall` commands.\n"
         "   - If a minor kernel version mismatch is observed, do NOT attempt to repair it. Simply log it as an 'INFO/WARNING' in your final markdown summary for human review.\n"
-        "6. STEP 6 - FINAL REPORT: Present the complete execution summary table to the user."
+        f"6. STEP 6 - FINAL REPORT: Present the complete execution summary table (including any `failed_groups` from `ansible_evaluate_job_run`) and send notifications to `{recipient_email}`."
     )
 
 def load_diagnostics_prompt() -> str:

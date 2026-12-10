@@ -252,7 +252,6 @@
                   <option value="openrouter">OpenRouter (Claude / Qwen / DeepSeek)</option>
                   <option value="groq">Groq Cloud (Ultra-Fast Llama 3.3)</option>
                   <option value="custom_openai">Custom OpenAI-Compliant Gateway / vLLM</option>
-                  <option value="ollama">Local Ollama</option>
                 </select>
               </div>
               <div>
@@ -516,7 +515,7 @@
                 </h4>
                 <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; font-size: 11px; padding: 2px 6px;">Multi-Provider</span>
               </div>
-              <p style="font-size: 12px; color: #94a3b8; margin-bottom: 12px;">Configure API credentials and endpoints for OpenRouter, Groq, local Ollama/vLLM, or custom internal OpenAI-compliant gateways.</p>
+              <p style="font-size: 12px; color: #94a3b8; margin-bottom: 12px;">Configure API credentials and endpoints for OpenRouter, Groq, vLLM, or custom internal OpenAI-compliant gateways.</p>
 
               <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px;">
                 <!-- OpenRouter -->
@@ -567,7 +566,7 @@
               <h4 style="font-size: 15px; color: #f8fafc;">📧 SRE Report Notification Email</h4>
               <p style="font-size: 12px; color: #94a3b8; margin-top: 4px;">Configures the default recipient for enterprise patching summaries and incident reports.</p>
               <div style="display: flex; gap: 10px; margin-top: 12px;">
-                <input type="email" id="settings-email-input" value="fayez.soufyani@gmail.com" placeholder="Recipient email..." style="background: #0f172a; border: 1px solid var(--border-color, #334155); color: #fff; font-size: 13px; padding: 8px 12px; border-radius: 6px; flex: 1; outline: none;" />
+                <input type="email" id="settings-email-input" value="sre-alerts@enterprise.local" placeholder="Recipient email..." style="background: #0f172a; border: 1px solid var(--border-color, #334155); color: #fff; font-size: 13px; padding: 8px 12px; border-radius: 6px; flex: 1; outline: none;" />
                 <button id="settings-save-email-btn" style="background: var(--accent-color, #3b82f6); border: none; color: #fff; font-size: 12px; font-weight: 600; padding: 8px 16px; border-radius: 6px; cursor: pointer;">Save Email</button>
               </div>
             </div>

@@ -5,8 +5,7 @@ services:
     container_name: deepagent-proxy
     restart: unless-stopped
     ports:
-      - "8080:8080"
-      - "8443:8443"
+      - "9443:9443"
     volumes:
       - ./reverse_proxy/nginx.conf:/etc/nginx/nginx.conf:ro,Z
       - ./reverse_proxy/ssl:/etc/nginx/ssl:ro,Z
@@ -17,10 +16,12 @@ services:
     image: quay.io/souffm0a/deepagent-hitl-db:latest
     container_name: deepagent-hitl-db
     restart: unless-stopped
+    command: ["postgres", "-c", "unix_socket_directories=/tmp"]
     environment:
-      - POSTGRES_USER=hermes
-      - POSTGRES_PASSWORD=secret456
-      - POSTGRES_DB=hitl
+      - PGHOST=/tmp
+      - POSTGRES_USER=${POSTGRES_USER:-hermes}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      - POSTGRES_DB=${POSTGRES_DB:-hitl}
     volumes: [db-data:/var/lib/postgresql/data:Z]
     networks: [deepagent_prod_net]
 
@@ -29,9 +30,9 @@ services:
     container_name: deepagent-ansible-mcp
     restart: unless-stopped
     environment:
-      - AAP_HOST=aap-server:5000
-      - AAP_TOKEN=mock-token
-      - DATABASE_URL=postgresql://hermes:secret456@db:5432/hitl
+      - AAP_HOST=${AAP_HOST:-aap-server:5000}
+      - AAP_TOKEN=${AAP_TOKEN:?AAP_TOKEN must be set}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-hermes}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:-hitl}
     depends_on: [db, aap-server]
     networks: [deepagent_prod_net]
 
@@ -40,7 +41,7 @@ services:
     container_name: deepagent-sop-mcp
     restart: unless-stopped
     environment:
-      - DATABASE_URL=postgresql://hermes:secret456@db:5432/hitl
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-hermes}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:-hitl}
     depends_on: [db]
     networks: [deepagent_prod_net]
 
@@ -49,11 +50,13 @@ services:
     container_name: deepagent-service
     restart: unless-stopped
     environment:
-      - DATABASE_URL=postgresql://hermes:secret456@db:5432/hitl
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-hermes}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:-hitl}
       - ANSIBLE_MCP_URL=http://ansible-mcp:8000/mcp
       - SOP_MCP_URL=http://sop-mcp:8001/mcp
-    ports:
-      - "8642:8642"
+      - LLM_PROVIDER=${LLM_PROVIDER:-custom_openai}
+      - CUSTOM_OPENAI_BASE_URL=${CUSTOM_OPENAI_BASE_URL:-}
+      - CUSTOM_OPENAI_API_KEY=${CUSTOM_OPENAI_API_KEY:-}
+      - CUSTOM_OPENAI_MODEL=${CUSTOM_OPENAI_MODEL:-Qwen/Qwen3.8-27B}
     depends_on: [db, ansible-mcp, sop-mcp]
     networks: [deepagent_prod_net]
 

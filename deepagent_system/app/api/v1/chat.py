@@ -91,7 +91,8 @@ async def chat_completions(request: ChatCompletionRequest, authorization: Option
     domain_key = request.domain or "linux_sre"
     agent = await get_agent(domain_key=domain_key)
 
-    # Mode 1: Server-Sent Events (SSE) Streaming directly from native Deep Agent graph
+    run_thread_id = str(thread_id or f"ephemeral-{id(request)}")
+
     # Mode 1: Server-Sent Events (SSE) Streaming directly from native Deep Agent graph
     if request.stream:
         async def event_generator():
@@ -104,11 +105,13 @@ async def chat_completions(request: ChatCompletionRequest, authorization: Option
             try:
                 loop_broken = False
                 # Stream directly from compiled LangGraph Deep Agent graph
-                async for event in agent.astream(
+                async for chunk in agent.astream(
                     {"messages": [{"role": "user", "content": user_query}]},
-                    config={"recursion_limit": 50},
-                    stream_mode="updates"
+                    config={"configurable": {"thread_id": run_thread_id}, "recursion_limit": 50},
+                    stream_mode="updates",
+                    subgraphs=True,
                 ):
+                    event = chunk[1] if isinstance(chunk, tuple) and len(chunk) == 2 else chunk
                     if loop_broken:
                         break
                         
@@ -333,11 +336,13 @@ async def chat_completions(request: ChatCompletionRequest, authorization: Option
         response_text = ""
         seen_signatures = set()
         
-        async for event in agent.astream(
+        async for chunk in agent.astream(
             {"messages": [{"role": "user", "content": user_query}]},
-            config={"recursion_limit": 100},
-            stream_mode="updates"
+            config={"configurable": {"thread_id": run_thread_id}, "recursion_limit": 100},
+            stream_mode="updates",
+            subgraphs=True,
         ):
+            event = chunk[1] if isinstance(chunk, tuple) and len(chunk) == 2 else chunk
             for node_name, node_output in event.items():
                 if not isinstance(node_output, dict):
                     continue

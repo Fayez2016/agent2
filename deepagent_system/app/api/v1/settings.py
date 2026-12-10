@@ -41,7 +41,8 @@ class SettingUpdateRequest(BaseModel):
 async def get_notification_email():
     """Returns configured SRE report recipient email."""
     try:
-        email = HitlRepository.get_setting("notification_email", "fayez.soufyani@gmail.com")
+        from app.config import settings
+        email = HitlRepository.get_setting("notification_email", settings.notification_email)
         return {"email": email}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to fetch notification_email: {e}")
@@ -56,6 +57,8 @@ async def update_notification_email(req: SettingUpdateRequest):
         success = HitlRepository.set_setting("notification_email", email)
         if not success:
             raise HTTPException(status_code=500, detail="Failed to persist email in DB")
+        from app.agent_engine import invalidate_agent_cache
+        invalidate_agent_cache()
         return {"status": "success", "email": email}
     except HTTPException:
         raise
@@ -140,7 +143,8 @@ async def test_smtp_connection(req: SMTPSettingsRequest):
     from email.mime.text import MIMEText
     from email.mime.multipart import MIMEMultipart
     
-    recipient = HitlRepository.get_setting("notification_email", "fayez.soufyani@gmail.com")
+    from app.config import settings
+    recipient = HitlRepository.get_setting("notification_email", settings.notification_email)
     host = req.smtp_host.strip() or "smtp.gmail.com"
     port = req.smtp_port or 587
     user = req.smtp_user.strip()
@@ -250,18 +254,16 @@ async def test_aap_connection(req: AAPSettingsRequest):
 
 # --- Global LLM Provider & OpenAI-Compliant Gateways ---
 class LLMProviderSettingsRequest(BaseModel):
-    default_provider: str = "openrouter"  # "openrouter", "groq", "ollama", "custom_openai"
+    default_provider: str = "custom_openai"  # "custom_openai", "openrouter", "groq"
     openrouter_api_key: Optional[str] = None
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_model: str = "qwen/qwen-2.5-72b-instruct"
     groq_api_key: Optional[str] = None
     groq_base_url: str = "https://api.groq.com/openai/v1"
     groq_model: str = "qwen/qwen3.6-27b"
-    ollama_host: str = "http://ollama:11434"
-    ollama_model: str = "qwen2.5:3b"
     custom_openai_base_url: str = "https://api.openai.com/v1"
     custom_openai_api_key: Optional[str] = None
-    custom_openai_model: str = "gpt-4o"
+    custom_openai_model: str = "Qwen/Qwen3.8-27B"
 
 @router.get("/llm_providers")
 async def get_llm_provider_settings():
@@ -276,11 +278,9 @@ async def get_llm_provider_settings():
             "groq_base_url": HitlRepository.get_setting("groq_base_url", settings.groq_base_url),
             "groq_model": HitlRepository.get_setting("groq_model", settings.groq_model),
             "is_groq_set": bool(HitlRepository.get_setting("groq_api_key", settings.groq_api_key)),
-            "ollama_host": HitlRepository.get_setting("ollama_host", settings.ollama_host),
-            "ollama_model": HitlRepository.get_setting("ollama_model", settings.ollama_model),
-            "custom_openai_base_url": HitlRepository.get_setting("custom_openai_base_url", "https://api.openai.com/v1"),
-            "custom_openai_model": HitlRepository.get_setting("custom_openai_model", "gpt-4o"),
-            "is_custom_openai_set": bool(HitlRepository.get_setting("custom_openai_api_key", ""))
+            "custom_openai_base_url": HitlRepository.get_setting("custom_openai_base_url", settings.custom_openai_base_url),
+            "custom_openai_model": HitlRepository.get_setting("custom_openai_model", settings.custom_openai_model),
+            "is_custom_openai_set": bool(HitlRepository.get_setting("custom_openai_api_key", settings.custom_openai_api_key))
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to fetch LLM settings: {e}")
@@ -300,14 +300,13 @@ async def update_llm_provider_settings(req: LLMProviderSettingsRequest):
         if req.groq_api_key is not None and req.groq_api_key.strip():
             HitlRepository.set_setting("groq_api_key", req.groq_api_key.strip())
 
-        HitlRepository.set_setting("ollama_host", req.ollama_host.strip())
-        HitlRepository.set_setting("ollama_model", req.ollama_model.strip())
-
         HitlRepository.set_setting("custom_openai_base_url", req.custom_openai_base_url.strip())
         HitlRepository.set_setting("custom_openai_model", req.custom_openai_model.strip())
         if req.custom_openai_api_key is not None and req.custom_openai_api_key.strip():
             HitlRepository.set_setting("custom_openai_api_key", req.custom_openai_api_key.strip())
 
+        from app.agent_engine import invalidate_agent_cache
+        invalidate_agent_cache()
         return {"status": "success", "message": "LLM Provider configurations saved successfully."}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save LLM settings: {e}")

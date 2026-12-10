@@ -1444,7 +1444,6 @@ document.addEventListener("DOMContentLoaded", () => {
                 <option value="openrouter" ${currentAgent.model_provider === 'openrouter' ? 'selected' : ''}>OpenRouter</option>
                 <option value="groq" ${currentAgent.model_provider === 'groq' ? 'selected' : ''}>Groq Cloud</option>
                 <option value="custom_openai" ${currentAgent.model_provider === 'custom_openai' ? 'selected' : ''}>Custom OpenAI Gateway</option>
-                <option value="ollama" ${currentAgent.model_provider === 'ollama' ? 'selected' : ''}>Local Ollama</option>
               </select>
               <input type="text" id="edit-agent-model-${currentAgent.key_name}" value="${escapeHtml(currentAgent.model_name || 'qwen/qwen-2.5-72b-instruct')}" placeholder="e.g. qwen/qwen-2.5-72b-instruct, gpt-4o, deepseek-r1" style="background: #1e293b; border: 1px solid #334155; color: #fff; font-size: 11px; padding: 5px 8px; border-radius: 4px; outline: none; font-family: var(--font-mono);" />
               <button onclick="saveAgentModel('${currentAgent.key_name}')" style="background: #0284c7; border: none; color: #fff; font-size: 11px; font-weight: 600; padding: 5px 12px; border-radius: 4px; cursor: pointer;">Save Model</button>
